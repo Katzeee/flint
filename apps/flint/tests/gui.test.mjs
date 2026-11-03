@@ -331,6 +331,7 @@ test("backend controls recover from refusal and preserve pending work across nav
     await page.addInitScript(() => {
       window.__invokeCalls = [];
       window.__startDuringStop = [];
+      window.__failStart = true;
       let stopping = false;
       const backend = {
         ready: true,
@@ -338,7 +339,7 @@ test("backend controls recover from refusal and preserve pending work across nav
         bridge_addresses: [{ interface: "Ethernet", address: "192.168.1.20" }],
         bridge_port: 6321,
       };
-      window.__mockSnapshot = { backend, apps: [] };
+      window.__mockSnapshot = { backend: null, apps: [] };
       window.__mockInvoke = async (command, args) => {
         window.__invokeCalls.push({ command, args });
         if (command === "activate_title_bar") return "custom";
@@ -367,13 +368,21 @@ test("backend controls recover from refusal and preserve pending work across nav
         }
         if (command === "start_backend") {
           window.__startDuringStop.push(stopping);
+          if (window.__failStart) throw { code: "backend_failed", message: "Cannot bind control endpoint" };
           window.__mockSnapshot = { backend, apps: [] };
           return backend;
         }
         throw new Error(`Unexpected command: ${command}`);
       };
     });
-    await page.goto(`${url}#/settings`);
+    await page.goto(`${url}#/apps`);
+    await page.getByText(/Cannot bind control endpoint/).waitFor({ timeout: 5000 });
+    await page.evaluate(() => {
+      window.__failStart = false;
+    });
+    await page.getByRole("button", { name: "Start backend", exact: true }).click();
+    await page.getByText("No applications running", { exact: true }).waitFor();
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
 
     await page.getByRole("button", { name: "Stop", exact: true }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Stop backend", exact: true }).click();
@@ -406,11 +415,11 @@ test("backend controls recover from refusal and preserve pending work across nav
     await page.evaluate(() => window.__emitEvent("desktop-opened", null));
     await page.evaluate(() => window.__finishStop());
     await page.waitForFunction(
-      () => window.__invokeCalls.filter((call) => call.command === "start_backend").length === 3,
+      () => window.__invokeCalls.filter((call) => call.command === "start_backend").length === 4,
     );
     assert.deepEqual(
       await page.evaluate(() => window.__startDuringStop),
-      [false, false, false],
+      [false, false, false, false],
       "opening, starting, and reopening must not overlap a pending stop",
     );
     await page.getByRole("button", { name: "Stop", exact: true }).and(page.locator(":enabled")).waitFor();

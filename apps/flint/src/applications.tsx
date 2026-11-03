@@ -4,7 +4,6 @@ import {
   Button,
   Card,
   Code,
-  Container,
   EmptyState,
   Flex,
   Grid,
@@ -12,6 +11,7 @@ import {
   Icon,
   Image,
   List,
+  Page,
   PageBar,
   Section,
   Spinner,
@@ -207,7 +207,7 @@ function ApplicationDetail({
   const executable = app?.candidate?.executable;
   const [view, setView] = useState("overview");
   return (
-    <>
+    <Page.Root>
       <PageBar.Root>
         <PageBar.Back label="Back to applications" onSelect={() => navigate("apps")} />
         <PageBar.Title>{app === undefined ? name : `${name} · PID ${app.pid}`}</PageBar.Title>
@@ -238,7 +238,7 @@ function ApplicationDetail({
           />
         ) : null}
       </PageBar.Root>
-      <Container size="4" px="5" pb="6">
+      <Page.Content>
         {loading && !app ? <Loading /> : null}
         {!loading && !app ? (
           <EmptyState>
@@ -247,7 +247,7 @@ function ApplicationDetail({
           </EmptyState>
         ) : null}
         {app ? (
-          <Flex direction="column" gap="6" pt="2">
+          <Flex direction="column" gap="6">
             <Flex gap="5" wrap="wrap" align="start">
               {/* eslint-disable-next-line cairn/no-raw-visual-values -- Matches the application cards' preview width. */}
               <Box width="280px" maxWidth="100%" flexShrink="0">
@@ -409,8 +409,8 @@ function ApplicationDetail({
             </Tabs.Root>
           </Flex>
         ) : null}
-      </Container>
-    </>
+      </Page.Content>
+    </Page.Root>
   );
 }
 
@@ -448,12 +448,12 @@ export function Applications({
   const firstLoad = snapshot === null;
   const pageEmpty = apps.length === 0;
   return (
-    <>
+    <Page.Root>
       <PageBar.Root>
         <PageBar.Title>Applications</PageBar.Title>
         <PageBar.Action icon={RefreshCw} label="Refresh applications" onSelect={reload} disabled={loading} />
       </PageBar.Root>
-      <Container size="4" px="5" pb="6">
+      <Page.Content>
         {pageEmpty ? (
           <Section size="1">
             <EmptyState role="status">
@@ -492,7 +492,7 @@ export function Applications({
             </ApplicationGroup>
           </>
         )}
-      </Container>
-    </>
+      </Page.Content>
+    </Page.Root>
   );
 }

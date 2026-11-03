@@ -1,16 +1,19 @@
 import {
   AppShell,
-  Callout,
+  Button,
   CairnTheme,
+  EmptyState,
   Flex,
   Heading,
   Icon,
   LegalPage,
+  Page,
   PageBar,
+  Status,
   type CairnAppearance,
 } from "@cairn/ui";
 import { tauriDragRegion } from "@cairn/host-tauri";
-import { AppWindow, CircleAlert, Layers, LoaderCircle, Settings as SettingsGlyph } from "lucide-react";
+import { AppWindow, CircleAlert, Layers, Settings as SettingsGlyph } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Applications } from "./applications.js";
 import {
@@ -23,7 +26,6 @@ import {
 } from "./backend.js";
 import { navigate, useRoute } from "./navigation.js";
 import { messageOf, useResource } from "./resource.js";
-import { Deferred } from "./shared.js";
 import { Settings } from "./settings.js";
 import { Workflows } from "./workflows.js";
 
@@ -90,7 +92,10 @@ export function App() {
   };
   const ready = snapshot.data?.backend?.ready === true && !snapshot.error;
   const connecting = !ready && (backendBusy !== null || (snapshot.loading && !snapshot.data));
-  const stoppedMessage = backendError ? `Backend operation failed: ${backendError}` : "The backend is stopped.";
+  const unavailable = !ready && !connecting;
+  const stoppedMessage = backendError
+    ? `Backend operation failed: ${backendError}`
+    : "Start it to see applications and workflows.";
   const apps = snapshot.data?.apps ?? [];
   const connectedCount = apps.filter((app) => app.registration).length;
   const showAttached = (attached: Application) =>
@@ -118,6 +123,11 @@ export function App() {
               Workflows
             </AppShell.NavItem>
           </AppShell.NavGroup>
+          <AppShell.NavFooter>
+            <Status tone={ready ? "success" : connecting ? "warning" : "danger"}>
+              {ready ? "Backend running" : connecting ? "Connecting…" : "Backend not running"}
+            </Status>
+          </AppShell.NavFooter>
           <AppShell.NavGroup placement="end">
             <AppShell.NavItem
               active={route.page === "settings" || route.page === "legal"}
@@ -128,46 +138,33 @@ export function App() {
             </AppShell.NavItem>
           </AppShell.NavGroup>
         </AppShell.Navigation>
-        {ready ? null : connecting ? (
-          <Deferred delay={1000}>
-            <AppShell.Banner>
-              <Callout.Root tone="warning">
-                <Callout.Icon>
-                  <Icon glyph={LoaderCircle} size="sm" />
-                </Callout.Icon>
-                <Callout.Body>
-                  <Callout.Text>Connecting to the backend…</Callout.Text>
-                </Callout.Body>
-              </Callout.Root>
-            </AppShell.Banner>
-          </Deferred>
-        ) : (
-          <AppShell.Banner>
-            <Callout.Root tone="danger">
-              <Callout.Icon>
-                <Icon glyph={CircleAlert} size="sm" />
-              </Callout.Icon>
-              <Callout.Body>
-                <Callout.Text>
-                  {snapshot.error ? `Cannot reach the backend: ${snapshot.error}` : stoppedMessage}
-                </Callout.Text>
-              </Callout.Body>
-              <Callout.Actions>
-                {snapshot.error ? (
-                  <Callout.Action label="Try again" onSelect={snapshot.reload} priority="primary" />
-                ) : (
-                  <Callout.Action
-                    label="Start backend"
-                    onSelect={() => void changeBackend("start")}
-                    priority="primary"
-                  />
-                )}
-              </Callout.Actions>
-            </Callout.Root>
-          </AppShell.Banner>
-        )}
         <AppShell.Main>
-          {route.page === "apps" ? (
+          {unavailable && (route.page === "apps" || route.page === "workflows") ? (
+            <Page.Root>
+              <PageBar.Root>
+                <PageBar.Title>{route.page === "apps" ? "Applications" : "Workflows"}</PageBar.Title>
+              </PageBar.Root>
+              <Page.Content>
+                <EmptyState role="alert">
+                  <EmptyState.Illustration>
+                    <Icon glyph={CircleAlert} size="lg" />
+                  </EmptyState.Illustration>
+                  <EmptyState.Title>
+                    {snapshot.error ? "Cannot reach the backend" : "The backend is not running"}
+                  </EmptyState.Title>
+                  <EmptyState.Description>{snapshot.error || stoppedMessage}</EmptyState.Description>
+                  <EmptyState.Actions>
+                    {snapshot.error ? (
+                      <Button onClick={snapshot.reload}>Try again</Button>
+                    ) : (
+                      <Button onClick={() => void changeBackend("start")}>Start backend</Button>
+                    )}
+                  </EmptyState.Actions>
+                </EmptyState>
+              </Page.Content>
+            </Page.Root>
+          ) : null}
+          {!unavailable && route.page === "apps" ? (
             <Applications
               route={route}
               snapshot={snapshot.data}
@@ -176,7 +173,7 @@ export function App() {
               onAttached={showAttached}
             />
           ) : null}
-          {route.page === "workflows" ? (
+          {!unavailable && route.page === "workflows" ? (
             <Workflows selectedId={route.id} executionId={route.execution} apps={apps} />
           ) : null}
           {route.page === "settings" ? (
@@ -191,13 +188,7 @@ export function App() {
             />
           ) : null}
           {route.page === "legal" ? (
-            <>
-              <PageBar.Root>
-                <PageBar.Back label="Back to settings" onSelect={() => navigate("settings")} />
-                <PageBar.Title>Licenses</PageBar.Title>
-              </PageBar.Root>
-              <LegalPage embedded />
-            </>
+            <LegalPage backLabel="Back to settings" onBack={() => navigate("settings")} />
           ) : null}
         </AppShell.Main>
       </AppShell.Root>

@@ -8,6 +8,7 @@ import {
   Heading,
   List,
   ListDetail,
+  Page,
   PageBar,
   Skeleton,
   Text,
@@ -84,55 +85,53 @@ function ExecutionPage({
   const back = <PageBar.Back label="Back to workflow" onSelect={() => navigate(workflowPath(workflow.workflow_id))} />;
   if (!execution) {
     return (
-      <>
+      <Page.Root>
         <PageBar.Root>
           {back}
           <PageBar.Title>Execution</PageBar.Title>
         </PageBar.Root>
-        <EmptyState>
-          <EmptyState.Title>Execution not found</EmptyState.Title>
-          <EmptyState.Description>This workflow has no execution with that identifier.</EmptyState.Description>
-        </EmptyState>
-      </>
+        <Page.Content>
+          <EmptyState>
+            <EmptyState.Title>Execution not found</EmptyState.Title>
+            <EmptyState.Description>This workflow has no execution with that identifier.</EmptyState.Description>
+          </EmptyState>
+        </Page.Content>
+      </Page.Root>
     );
   }
   const status = execution.status;
   const errors = [execution.stderr, execution.traceback].filter(Boolean).join("\n");
   const silent = !execution.stdout && !errors && !execution.error;
   return (
-    <>
+    <Page.Root>
       <PageBar.Root>
         {back}
         <PageBar.Title>{executionName(execution)}</PageBar.Title>
         <PageBar.Subtitle>{workflow.name || "Untitled workflow"}</PageBar.Subtitle>
       </PageBar.Root>
-      <Box px="5" pt="2" pb="6">
-        <Flex direction="column" gap="6">
-          <List.Section title="Details">
-            <List.Item trailing={<Badge tone={statusTone(status)}>{statusLabel(status)}</Badge>}>Status</List.Item>
-            <List.Item trailing={appName(apps, execution.instance_id)}>Application</List.Item>
-            <List.Item trailing={formatTime(execution.started_at)}>Started</List.Item>
-            {execution.finished_at ? (
-              <List.Item trailing={formatTime(execution.finished_at)}>Finished</List.Item>
-            ) : null}
-          </List.Section>
-          {execution.error ? (
-            <Callout.Root tone="danger">
-              <Callout.Body>
-                <Callout.Title>Execution failed</Callout.Title>
-                <Callout.Text>{execution.error.message}</Callout.Text>
-              </Callout.Body>
-            </Callout.Root>
-          ) : null}
-          {execution.stdout ? <OutputBlock title="Output">{execution.stdout}</OutputBlock> : null}
-          {errors ? <OutputBlock title="Error output">{errors}</OutputBlock> : null}
-          {silent ? (
-            <Text tone="muted">{status === "running" ? "Waiting for output…" : "No output recorded."}</Text>
-          ) : null}
-          {execution.code != null ? <OutputBlock title="Code">{execution.code}</OutputBlock> : null}
-        </Flex>
-      </Box>
-    </>
+      <Page.Content>
+        <List.Section title="Details">
+          <List.Item trailing={<Badge tone={statusTone(status)}>{statusLabel(status)}</Badge>}>Status</List.Item>
+          <List.Item trailing={appName(apps, execution.instance_id)}>Application</List.Item>
+          <List.Item trailing={formatTime(execution.started_at)}>Started</List.Item>
+          {execution.finished_at ? <List.Item trailing={formatTime(execution.finished_at)}>Finished</List.Item> : null}
+        </List.Section>
+        {execution.error ? (
+          <Callout.Root tone="danger">
+            <Callout.Body>
+              <Callout.Title>Execution failed</Callout.Title>
+              <Callout.Text>{execution.error.message}</Callout.Text>
+            </Callout.Body>
+          </Callout.Root>
+        ) : null}
+        {execution.stdout ? <OutputBlock title="Output">{execution.stdout}</OutputBlock> : null}
+        {errors ? <OutputBlock title="Error output">{errors}</OutputBlock> : null}
+        {silent ? (
+          <Text tone="muted">{status === "running" ? "Waiting for output…" : "No output recorded."}</Text>
+        ) : null}
+        {execution.code != null ? <OutputBlock title="Code">{execution.code}</OutputBlock> : null}
+      </Page.Content>
+    </Page.Root>
   );
 }
 
@@ -188,41 +187,45 @@ export function Workflows({
       }}
     >
       <ListDetail.List label="Workflows">
-        <PageBar.Root>
-          <PageBar.Title>Workflows</PageBar.Title>
-          <PageBar.Action icon={RefreshCw} label="Refresh workflows" onSelect={index.reload} />
-        </PageBar.Root>
-        {index.error ? (
-          <Box p="4">
-            <ErrorNotice error={index.error} retry={index.reload} />
-          </Box>
-        ) : null}
-        {index.loading && !index.data ? (
-          <Deferred>
-            <PlaceholderRows label="Loading workflows" description="12 executions · Yesterday" />
-          </Deferred>
-        ) : null}
-        {index.data?.length === 0 ? (
-          <EmptyState>
-            <EmptyState.Title>No workflows yet</EmptyState.Title>
-            <EmptyState.Description>
-              Workflows created through Flint appear here with their execution records.
-            </EmptyState.Description>
-          </EmptyState>
-        ) : null}
-        <List.Root>
-          {index.data?.map((item) => (
-            <List.Item
-              key={item.workflow_id}
-              selected={selectedId === item.workflow_id}
-              onClick={() => navigate(workflowPath(item.workflow_id))}
-              description={`${item.execution_count} executions · ${formatTime(item.updated_at)}`}
-              trailing={item.running_count > 0 ? <Badge>{item.running_count} running</Badge> : undefined}
-            >
-              {item.name || "Untitled workflow"}
-            </List.Item>
-          ))}
-        </List.Root>
+        <Page.Root>
+          <PageBar.Root>
+            <PageBar.Title>Workflows</PageBar.Title>
+            <PageBar.Action icon={RefreshCw} label="Refresh workflows" onSelect={index.reload} />
+          </PageBar.Root>
+          {index.error ? (
+            <Page.Content>
+              <ErrorNotice error={index.error} retry={index.reload} />
+            </Page.Content>
+          ) : null}
+          {index.loading && !index.data ? (
+            <Deferred>
+              <PlaceholderRows label="Loading workflows" description="12 executions · Yesterday" />
+            </Deferred>
+          ) : null}
+          {index.data?.length === 0 ? (
+            <Page.Content>
+              <EmptyState>
+                <EmptyState.Title>No workflows yet</EmptyState.Title>
+                <EmptyState.Description>
+                  Workflows created through Flint appear here with their execution records.
+                </EmptyState.Description>
+              </EmptyState>
+            </Page.Content>
+          ) : null}
+          <List.Root>
+            {index.data?.map((item) => (
+              <List.Item
+                key={item.workflow_id}
+                selected={selectedId === item.workflow_id}
+                onClick={() => navigate(workflowPath(item.workflow_id))}
+                description={`${item.execution_count} executions · ${formatTime(item.updated_at)}`}
+                trailing={item.running_count > 0 ? <Badge>{item.running_count} running</Badge> : undefined}
+              >
+                {item.name || "Untitled workflow"}
+              </List.Item>
+            ))}
+          </List.Root>
+        </Page.Root>
       </ListDetail.List>
       <ListDetail.Detail label="Workflow details">
         {executionId && selected.data ? (
@@ -233,37 +236,29 @@ export function Workflows({
             apps={apps}
           />
         ) : (
-          <>
+          <Page.Root>
             <PageBar.Root>
               <PageBar.Title>{selected.data?.name || (selectedId ? "Workflow" : "Workflows")}</PageBar.Title>
               {selectedId ? (
                 <PageBar.Action icon={RefreshCw} label="Refresh execution records" onSelect={selected.reload} />
               ) : null}
             </PageBar.Root>
-            {!selectedId ? (
-              <EmptyState>
-                <EmptyState.Title>Select a workflow</EmptyState.Title>
-                <EmptyState.Description>Inspect its executions, code, output and errors.</EmptyState.Description>
-              </EmptyState>
-            ) : null}
-            {selected.error ? (
-              <Box p="5">
-                <ErrorNotice error={selected.error} retry={selected.reload} />
-              </Box>
-            ) : null}
-            {selected.loading && !selected.data ? (
-              <Deferred>
-                <Box px="5" pt="2">
+            <Page.Content>
+              {!selectedId ? (
+                <EmptyState>
+                  <EmptyState.Title>Select a workflow</EmptyState.Title>
+                  <EmptyState.Description>Inspect its executions, code, output and errors.</EmptyState.Description>
+                </EmptyState>
+              ) : null}
+              {selected.error ? <ErrorNotice error={selected.error} retry={selected.reload} /> : null}
+              {selected.loading && !selected.data ? (
+                <Deferred>
                   <PlaceholderRows label="Loading executions" description="Maya session · 10:24" trailing="succeeded" />
-                </Box>
-              </Deferred>
-            ) : null}
-            {selected.data ? (
-              <Box px="5" pt="2" pb="6">
-                <WorkflowPage workflow={selected.data} apps={apps} />
-              </Box>
-            ) : null}
-          </>
+                </Deferred>
+              ) : null}
+              {selected.data ? <WorkflowPage workflow={selected.data} apps={apps} /> : null}
+            </Page.Content>
+          </Page.Root>
         )}
       </ListDetail.Detail>
     </ListDetail.Root>
