@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "showcase",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "apps/flint/cairn", "run", "showcase"],
+      "port": 4173,
+      "autoPort": true
+    }
+  ]
+}
