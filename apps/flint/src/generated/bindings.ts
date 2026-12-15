@@ -7,15 +7,24 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	activateTitleBar: () => __TAURI_INVOKE<TitleBarMode>("activate_title_bar"),
 	snapshot: () => __TAURI_INVOKE<Snapshot>("snapshot"),
-	attach: (pid: number) => __TAURI_INVOKE<App>("attach", { pid }),
+	attach: (pid: number, nodeId: string | null) => __TAURI_INVOKE<App>("attach", { pid, nodeId }),
 	workflows: () => __TAURI_INVOKE<WorkflowSummary[]>("workflows"),
 	workflow: (id: string) => __TAURI_INVOKE<Workflow_Serialize>("workflow", { id }),
 	desktopInfo: () => __TAURI_INVOKE<ApplicationInfo>("desktop_info"),
 	bridgeToken: () => __TAURI_INVOKE<string>("bridge_token"),
-	appInfo: (pid: number, preview: boolean) => __TAURI_INVOKE<GetAppInfoResponse_Serialize>("app_info", { pid, preview }),
-	focusApp: (pid: number) => __TAURI_INVOKE<null>("focus_app", { pid }),
+	appInfo: (pid: number, preview: boolean, nodeId: string | null) => __TAURI_INVOKE<GetAppInfoResponse_Serialize>("app_info", { pid, preview, nodeId }),
+	focusApp: (pid: number, nodeId: string | null) => __TAURI_INVOKE<null>("focus_app", { pid, nodeId }),
 	startBackend: () => __TAURI_INVOKE<PingResponse>("start_backend"),
 	stopBackend: () => __TAURI_INVOKE<BackendStopped>("stop_backend"),
+	nodes: () => __TAURI_INVOKE<NodeInfo_Serialize[]>("nodes"),
+	listPeers: () => __TAURI_INVOKE<ListPeersResponse_Serialize>("list_peers"),
+	createRemoteInvite: (name: string, ttlMs: number | null) => __TAURI_INVOKE<CreateRemoteInviteResponse>("create_remote_invite", { name, ttlMs }),
+	revokePeer: (peerId: string) => __TAURI_INVOKE<PeerSessionInfo_Serialize>("revoke_peer", { peerId }),
+	inspectRemoteInvite: (invite: string) => __TAURI_INVOKE<InspectRemoteInviteResponse>("inspect_remote_invite", { invite }),
+	joinRemoteSession: (invite: string, nodeName: string, expectedPeerId: string | null, acceptedCapabilities: string[]) => __TAURI_INVOKE<PeerSessionInfo_Serialize>("join_remote_session", { invite, nodeName, expectedPeerId, acceptedCapabilities }),
+	setInboundAssistPaused: (paused: boolean) => __TAURI_INVOKE<PeerSessionInfo_Serialize>("set_inbound_assist_paused", { paused }),
+	leaveInboundAssist: () => __TAURI_INVOKE<PeerSessionInfo_Serialize>("leave_inbound_assist"),
+	inboundActivity: (limit: number) => __TAURI_INVOKE<RemoteActivityEntry[]>("inbound_activity", { limit }),
 };
 
 /** Events */
@@ -24,7 +33,7 @@ export const events = {
 };
 
 /* Constants */
-export const hostNames = {"blender":"Blender","houdini":"Houdini","max":"3ds Max","maya":"Maya","standalone_csharp":"C#","standalone_python":"Python","unity":"Unity"} as const;
+export const hostNames = {"blender":"Blender","houdini":"Houdini","max":"3ds Max","maya":"Maya","shell":"Shell","standalone_csharp":"C#","standalone_python":"Python","unity":"Unity"} as const;
 
 /* Types */
 /**  A host application as listed: its registration, its discovered process, or both, joined by instance ID. */
@@ -32,13 +41,20 @@ export type App = {
 	instance_id: string,
 	/**  A host kind, or the identifier an independently loaded Bridge registered. */
 	host: string,
-	/**  Only meaningful on the backend's machine when local is true. */
+	/**  Only meaningful on the owning node. */
 	pid: number,
 	local: boolean,
-	/**  Present while a Bridge is registered. */
+	/**  Present while a Bridge (or the built-in Node shell) is registered. */
 	registration: Registration | null,
-	/**  Present when discovery recognizes the process on the backend's machine. */
+	/**  Present when discovery recognizes the process on its node. */
 	candidate: Candidate | null,
+	/**
+	 *  Owning node: "local" for this machine's Node, <peer_id> for a remote Peer Node,
+	 *  or empty for a legacy directly-connected remote Bridge.
+	 */
+	node_id?: string,
+	/**  Human-readable name of the owning node. */
+	node_name?: string,
 };
 
 export type ApplicationInfo = {
@@ -55,6 +71,14 @@ export type Candidate = {
 	executable: string,
 	/**  Attach can inject a Bridge into this process. */
 	attachable: boolean,
+};
+
+export type CreateRemoteInviteResponse = {
+	peer_id: string,
+	invite: string,
+	expires_at: string,
+	addresses: string[],
+	fingerprint: string,
 };
 
 export type DesktopOpened = null;
@@ -78,6 +102,7 @@ export type Execution_Deserialize = {
 	traceback: string | null,
 	error: Failure | null,
 	updated_at: string | null,
+	/**  Planned future field numbers 20..25: execution diagnostics / UI blocking hints. */
 	code: string | null,
 };
 
@@ -94,6 +119,7 @@ export type Execution_Serialize = {
 	traceback: string | null,
 	error: Failure | null,
 	updated_at: string | null,
+	/**  Planned future field numbers 20..25: execution diagnostics / UI blocking hints. */
 	code?: string | null,
 };
 
@@ -125,10 +151,94 @@ export type GetAppInfoResponse_Serialize = {
 	preview?: Preview_Serialize | null,
 };
 
+export type InspectRemoteInviteResponse = {
+	peer_id: string,
+	initiator_name: string,
+	initiator_flint_version: string,
+	expires_at: string,
+	capabilities: string[],
+	selected_address: string,
+	fingerprint: string,
+};
+
+export type ListPeersResponse = ListPeersResponse_Serialize | ListPeersResponse_Deserialize;
+
+export type ListPeersResponse_Deserialize = {
+	outbound: PeerSessionInfo_Deserialize[],
+	inbound: PeerSessionInfo_Deserialize | null,
+	recent_ended: PeerSessionInfo_Deserialize[],
+};
+
+export type ListPeersResponse_Serialize = {
+	outbound: PeerSessionInfo_Serialize[],
+	inbound: PeerSessionInfo_Serialize | null,
+	recent_ended: PeerSessionInfo_Serialize[],
+};
+
 export type NetworkAddress = {
 	interface: string,
 	address: string,
 };
+
+/**  Node and Peer remote assistance local control messages (loopback control endpoint only). */
+export type NodeInfo = NodeInfo_Serialize | NodeInfo_Deserialize;
+
+/**  Node and Peer remote assistance local control messages (loopback control endpoint only). */
+export type NodeInfo_Deserialize = {
+	node_id: string,
+	name: string,
+	local: boolean,
+	role: string,
+	state: PeerState,
+	capabilities: string[],
+	connected_at: string | null,
+	last_activity_at: string | null,
+};
+
+/**  Node and Peer remote assistance local control messages (loopback control endpoint only). */
+export type NodeInfo_Serialize = {
+	node_id: string,
+	name: string,
+	local: boolean,
+	role: string,
+	state: PeerState,
+	capabilities: string[],
+	connected_at?: string | null,
+	last_activity_at?: string | null,
+};
+
+export type PeerSessionInfo = PeerSessionInfo_Serialize | PeerSessionInfo_Deserialize;
+
+export type PeerSessionInfo_Deserialize = {
+	peer_id: string,
+	role: string,
+	name: string,
+	state: PeerState,
+	capabilities: string[],
+	created_at: string,
+	expires_at: string | null,
+	connected_at: string | null,
+	last_activity_at: string | null,
+	end_reason: string | null,
+	remote_address: string | null,
+};
+
+export type PeerSessionInfo_Serialize = {
+	peer_id: string,
+	role: string,
+	name: string,
+	state: PeerState,
+	capabilities: string[],
+	created_at: string,
+	expires_at?: string | null,
+	connected_at?: string | null,
+	last_activity_at?: string | null,
+	end_reason?: string | null,
+	remote_address?: string | null,
+};
+
+/**  Lifecycle states of a peer-to-peer remote assistance session. */
+export type PeerState = "pending" | "connecting" | "connected" | "paused" | "offline" | "closing" | "ended";
 
 export type PingResponse = {
 	ready: boolean,
@@ -153,6 +263,14 @@ export type Registration = {
 	bridge_version: string,
 	/**  The execution channel is connected; this does not mean the instance is idle. */
 	execution_ready: boolean,
+};
+
+export type RemoteActivityEntry = {
+	timestamp: string,
+	action: string,
+	target: string,
+	outcome: string,
+	summary: string,
 };
 
 export type Snapshot = {

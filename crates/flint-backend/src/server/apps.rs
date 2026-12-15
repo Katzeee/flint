@@ -1,6 +1,6 @@
 //! Host applications: registrations joined with the host candidates discovered on this machine by instance ID.
 use super::*;
-use flint_contracts::{host_settings::HostSettings, instance::id_for_process};
+use flint_contracts::{host_settings::HostSettings, instance::id_for_process, remote::LOCAL_NODE_ID};
 use flint_hosts::{HostCandidate, HostError, HostKind, WindowPreview};
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Failure> {
@@ -56,6 +56,10 @@ fn is_local(app: &App) -> bool {
     id_for_process(app.pid).is_ok_and(|id| id == app.instance_id)
 }
 
+pub(super) fn is_local_registration(registration: &RegisterInstance) -> bool {
+    id_for_process(registration.pid).is_ok_and(|id| id == registration.instance_id)
+}
+
 fn discovered_as(candidate: HostCandidate) -> Candidate {
     Candidate {
         executable: candidate.executable,
@@ -85,14 +89,38 @@ fn join(
         local: true,
         registration: None,
         candidate: Some(discovered_as(candidate)),
+        node_id: String::new(),
+        node_name: String::new(),
     }));
     apps
 }
 
-pub(super) async fn list(backend: &BackendHandle, host: Option<String>) -> Result<Vec<App>, Failure> {
+fn tag_local_node(apps: &mut [App], node_name: &str) {
+    for app in apps {
+        if app.local {
+            app.node_id = LOCAL_NODE_ID.to_string();
+            app.node_name = node_name.to_string();
+        }
+    }
+}
+
+pub(super) async fn list_local_node(
+    backend: &BackendHandle,
+    host: Option<String>,
+    include_direct_remote_bridges: bool,
+) -> Result<Vec<App>, Failure> {
     let registered = backend.registered();
+    let shell_app = backend.0.shell.app();
+    let node_name = backend.0.shell.node_name().to_string();
     blocking(move || {
         let mut apps = join(registered, identify(flint_hosts::discover()), is_local);
+        if !include_direct_remote_bridges {
+            apps.retain(|app| app.local);
+        }
+        tag_local_node(&mut apps, &node_name);
+        if let Some(shell) = shell_app {
+            apps.insert(0, shell);
+        }
         // A registration and its process can name different hosts; the joined app names one.
         apps.retain(|app| host.as_ref().is_none_or(|host| *host == app.host));
         apps
@@ -100,19 +128,76 @@ pub(super) async fn list(backend: &BackendHandle, host: Option<String>) -> Resul
     .await
 }
 
+pub(super) async fn list(
+    backend: &BackendHandle,
+    host: Option<String>,
+    node_id: Option<String>,
+) -> Result<Vec<App>, Failure> {
+    if let Some(ref target) = node_id {
+        if target == LOCAL_NODE_ID {
+            return list_local_node(backend, host, false).await;
+        }
+        return peer::initiator::list_apps(backend, target, host).await;
+    }
+
+    let peer_ids = backend.0.peers.connected_peer_ids();
+    let local_fut = list_local_node(backend, host.clone(), true);
+    if peer_ids.is_empty() {
+        return local_fut.await;
+    }
+
+    let mut peer_tasks = JoinSet::new();
+    for peer_id in peer_ids {
+        let backend_clone = backend.clone();
+        let host_clone = host.clone();
+        peer_tasks.spawn(async move { peer::initiator::list_apps(&backend_clone, &peer_id, host_clone).await });
+    }
+    let mut apps = local_fut.await?;
+    while let Some(joined) = peer_tasks.join_next().await {
+        if let Ok(Ok(remote_apps)) = joined {
+            apps.extend(remote_apps);
+        }
+    }
+    Ok(apps)
+}
+
 pub(super) async fn info(backend: &BackendHandle, request: GetAppInfoRequest) -> Result<GetAppInfoResponse, Failure> {
-    let pid = request.pid;
-    let info = flint_hosts::candidate_info(pid, request.preview)
-        .await
-        .map_err(host_failure)?;
+    if let Some(ref node_id) = request.node_id {
+        if node_id != LOCAL_NODE_ID {
+            return peer::initiator::app_info(backend, node_id, request.pid, request.preview).await;
+        }
+    }
+    info_local(backend, request.pid, request.preview).await
+}
+
+pub(super) async fn info_local(
+    backend: &BackendHandle,
+    pid: u32,
+    preview: bool,
+) -> Result<GetAppInfoResponse, Failure> {
+    if pid == backend.0.shell.pid() {
+        if let Some(shell) = backend.0.shell.app() {
+            return Ok(GetAppInfoResponse {
+                app: Some(shell),
+                window: None,
+                preview: preview.then(|| {
+                    get_app_info_response::Preview::UnavailableReason("Built-in system shell has no window".to_string())
+                }),
+            });
+        }
+    }
+    let info = flint_hosts::candidate_info(pid, preview).await.map_err(host_failure)?;
     let registered = backend.registered();
+    let node_name = backend.0.shell.node_name().to_string();
     let app = blocking(move || {
         let instance_id = id_for_process(info.candidate.pid).ok()?;
         let registered = registered
             .into_iter()
             .filter(|app| app.instance_id == instance_id)
             .collect();
-        join(registered, vec![(instance_id, info.candidate)], is_local).pop()
+        let mut joined = join(registered, vec![(instance_id, info.candidate)], is_local);
+        tag_local_node(&mut joined, &node_name);
+        joined.pop()
     })
     .await?
     .ok_or_else(|| Failure::with_message(FailureCode::InvalidArguments, format!("process {pid} has exited")))?;
@@ -129,7 +214,16 @@ pub(super) async fn info(backend: &BackendHandle, request: GetAppInfoRequest) ->
     })
 }
 
-pub(super) async fn focus(pid: u32) -> Result<(), Failure> {
+pub(super) async fn focus(backend: &BackendHandle, request: FocusAppRequest) -> Result<(), Failure> {
+    if let Some(ref node_id) = request.node_id {
+        if node_id != LOCAL_NODE_ID {
+            return peer::initiator::focus_app(backend, node_id, request.pid).await;
+        }
+    }
+    focus_local(request.pid).await
+}
+
+pub(super) async fn focus_local(pid: u32) -> Result<(), Failure> {
     blocking(move || flint_hosts::focus_application(pid))
         .await?
         .map_err(host_failure)
@@ -137,9 +231,22 @@ pub(super) async fn focus(pid: u32) -> Result<(), Failure> {
 
 /// Injects the Bridge and answers once it has connected with the requested settings.
 pub(super) async fn attach(backend: &BackendHandle, request: AttachRequest) -> Result<App, Failure> {
-    let pid = request.pid;
+    if let Some(ref node_id) = request.node_id {
+        if node_id != LOCAL_NODE_ID {
+            return peer::initiator::attach(backend, node_id, request.pid, request.host_kind, request.name).await;
+        }
+    }
+    attach_local(backend, request.pid, request.host_kind, request.name).await
+}
+
+pub(super) async fn attach_local(
+    backend: &BackendHandle,
+    pid: u32,
+    host_kind: Option<String>,
+    name: Option<String>,
+) -> Result<App, Failure> {
     let candidate = blocking(move || flint_hosts::candidate(pid)).await?;
-    let host: HostKind = match (request.host_kind, &candidate) {
+    let host: HostKind = match (host_kind, &candidate) {
         (Some(kind), _) => kind
             .parse()
             .map_err(|_| Failure::with_message(FailureCode::InvalidArguments, format!("unknown host kind {kind}")))?,
@@ -156,7 +263,7 @@ pub(super) async fn attach(backend: &BackendHandle, request: AttachRequest) -> R
     let expected_id = blocking(move || id_for_process(pid))
         .await?
         .map_err(|error| Failure::caused_by(FailureCode::AttachFailed, error.as_ref()))?;
-    let name = request.name.unwrap_or_else(|| host.to_string());
+    let name = name.unwrap_or_else(|| host.to_string());
     let config = &backend.0.config;
     let target = config.endpoints.bridge_target();
     let settings = HostSettings {
@@ -194,7 +301,13 @@ pub(super) async fn attach(backend: &BackendHandle, request: AttachRequest) -> R
         .map(|candidate| (expected_id, candidate))
         .into_iter()
         .collect();
-    blocking(move || join(vec![app], discovered, is_local).remove(0)).await
+    let node_name = backend.0.shell.node_name().to_string();
+    blocking(move || {
+        let mut joined = join(vec![app], discovered, is_local);
+        tag_local_node(&mut joined, &node_name);
+        joined.remove(0)
+    })
+    .await
 }
 
 #[cfg(test)]

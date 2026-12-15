@@ -30,6 +30,16 @@ pub enum FailureCode {
     Interrupted,
     AttachFailed,
     AttachTimeout,
+    NodeNotFound,
+    InviteInvalid,
+    InviteExpired,
+    IncompatiblePeer,
+    PeerPaused,
+    PeerOffline,
+    PeerClosed,
+    PeerCredentialInvalid,
+    PeerCapabilityDenied,
+    RemoteSessionConflict,
 }
 
 impl FailureCode {
@@ -64,6 +74,16 @@ impl FailureCode {
             Self::Interrupted => "stopped waiting; submitted host code may still be running",
             Self::AttachFailed => "could not attach the Bridge",
             Self::AttachTimeout => "the injected Bridge did not register before the timeout",
+            Self::NodeNotFound => "node not found",
+            Self::InviteInvalid => "remote invite is invalid or already consumed",
+            Self::InviteExpired => "remote invite has expired",
+            Self::IncompatiblePeer => "remote peer protocol or capabilities are incompatible",
+            Self::PeerPaused => "remote peer has paused assistance",
+            Self::PeerOffline => "remote peer is currently offline",
+            Self::PeerClosed => "remote assistance session has ended",
+            Self::PeerCredentialInvalid => "remote peer credential is invalid or revoked",
+            Self::PeerCapabilityDenied => "remote peer did not authorize this capability",
+            Self::RemoteSessionConflict => "an inbound remote assistance session is already active",
         }
     }
 }

@@ -66,4 +66,30 @@ Submit code understood by the selected instance; the example above uses Python. 
 
 Reuse a workflow ID to group related executions. Query the execution to read recorded stdout, stderr, errors, and status; `--view full` also includes source code.
 
-`exec` waits for completion by default. With `--detach`, it returns after submission; exit code 0 means the backend accepted the task.
+`exec` waits for completion by default. With `-d` / `--detach`, it returns after submission; exit code 0 means the backend accepted the task. With `--timeout <duration>` (mutually exclusive with `-d`, must be `> 0`), it waits up to that bound and returns `RUNNING` with `"timed_out": true` and exit code `124` without terminating host execution.
+
+## Built-in Node shell & LAN remote assistance
+
+Every running backend exposes its own machine as the `local` node with a built-in `shell` host (`flint apps --host shell`) so workflows can run workstation commands even when no DCC is open, sharing the exact same `flint exec` and workflow contract.
+
+Two equal Flint backends on a private LAN can establish a temporary peer remote assistance session over pinned TLS 1.3 (multiplexed on port `6321`; the helper connects outbound and opens no inbound ports):
+
+```text
+# Initiator (A)
+flint remote invite --name "Alice" --json
+flint remote wait --peer-id <peer-id> --json
+flint nodes --json
+flint apps --node <peer-id> --json
+flint attach --node <peer-id> --pid <pid> --json
+flint remote revoke --peer-id <peer-id> --json
+
+# Helper (B) — pass invite via --stdin to keep secrets out of shell history
+echo "<invite>" | flint remote inspect --stdin --json
+echo "<invite>" | flint remote join --stdin --yes --json
+flint remote pause --json
+flint remote resume --json
+flint remote activity --json
+flint remote leave --json
+```
+
+All remote peer invites and credentials stay strictly in memory and are cleared when a backend stops or restarts.

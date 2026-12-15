@@ -119,7 +119,7 @@ pub(crate) fn bridge(host: HostKind) -> HostBridge {
             install: None,
             attach: Some(python::attach("flint_bridge.standalone_python")),
         },
-        HostKind::StandaloneCsharp => HostBridge {
+        HostKind::StandaloneCsharp | HostKind::Shell => HostBridge {
             install: None,
             attach: None,
         },

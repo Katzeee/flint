@@ -15,13 +15,26 @@ pub fn framed<T>(stream: T) -> Wire<T> {
     Framed::new(stream, EnvelopeCodec::default())
 }
 
+pub fn framed_with_limit<T>(stream: T, max_frame_bytes: usize) -> Wire<T> {
+    Framed::new(stream, EnvelopeCodec::with_max_frame_bytes(max_frame_bytes))
+}
+
 /// Opens a framed stream and reads its first message within the caller's deadline.
 /// Keep the returned wire to preserve any subsequent messages already buffered.
 pub async fn first_message<T: AsyncRead + AsyncWrite + Unpin>(
     stream: T,
     timeout: Duration,
 ) -> io::Result<(Wire<T>, Envelope)> {
-    let mut wire = framed(stream);
+    first_message_limited(stream, timeout, MAX_FRAME_BYTES).await
+}
+
+/// Opens a framed stream with a bounded frame size (e.g. for unauthenticated handshakes).
+pub async fn first_message_limited<T: AsyncRead + AsyncWrite + Unpin>(
+    stream: T,
+    timeout: Duration,
+    max_frame_bytes: usize,
+) -> io::Result<(Wire<T>, Envelope)> {
+    let mut wire = framed_with_limit(stream, max_frame_bytes);
     let first = tokio::time::timeout(timeout, read_envelope(&mut wire))
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "first message timed out"))??;
@@ -68,19 +81,32 @@ fn invalid(message: impl Into<String>) -> io::Error {
 /// callers own deadlines, cancellation, and serialized writes.
 pub struct EnvelopeCodec {
     framing: LengthDelimitedCodec,
+    max_frame_bytes: usize,
     pending: bool,
 }
 
-impl Default for EnvelopeCodec {
-    fn default() -> Self {
+impl EnvelopeCodec {
+    pub fn with_max_frame_bytes(max_frame_bytes: usize) -> Self {
         Self {
             framing: LengthDelimitedCodec::builder()
                 .big_endian()
                 .length_field_length(4)
-                .max_frame_length(MAX_FRAME_BYTES)
+                .max_frame_length(max_frame_bytes)
                 .new_codec(),
+            max_frame_bytes,
             pending: false,
         }
+    }
+
+    pub fn set_max_frame_bytes(&mut self, max_frame_bytes: usize) {
+        self.max_frame_bytes = max_frame_bytes;
+        self.framing.set_max_frame_length(max_frame_bytes);
+    }
+}
+
+impl Default for EnvelopeCodec {
+    fn default() -> Self {
+        Self::with_max_frame_bytes(MAX_FRAME_BYTES)
     }
 }
 
@@ -116,7 +142,7 @@ impl Encoder<Envelope> for EnvelopeCodec {
     type Error = io::Error;
 
     fn encode(&mut self, envelope: Envelope, destination: &mut BytesMut) -> io::Result<()> {
-        if envelope.encoded_len() > MAX_FRAME_BYTES {
+        if envelope.encoded_len() > self.max_frame_bytes {
             return Err(invalid("frame exceeds limit"));
         }
         self.framing.encode(envelope.encode_to_vec().into(), destination)

@@ -36,15 +36,23 @@ message App {
   string instance_id = 1;
   // A host kind, or the identifier an independently loaded Bridge registered.
   string host = 2;
-  // Only meaningful on the backend's machine when local is true.
+  // Only meaningful on the owning node.
   uint32 pid = 3;
   bool local = 4;
-  // Present while a Bridge is registered.
+  // Present while a Bridge (or the built-in Node shell) is registered.
   Registration registration = 5;
-  // Present when discovery recognizes the process on the backend's machine.
+  // Present when discovery recognizes the process on its node.
   Candidate candidate = 6;
+  // Owning node: "local" for this machine's Node, <peer_id> for a remote Peer Node,
+  // or empty for a legacy directly-connected remote Bridge.
+  string node_id = 7;
+  // Human-readable name of the owning node.
+  string node_name = 8;
 }
-message ListAppsRequest { optional string host = 1; }
+message ListAppsRequest {
+  optional string host = 1;
+  optional string node_id = 2;
+}
 // Registered applications come first.
 message ListAppsResponse { repeated App apps = 1; }
 
@@ -55,6 +63,8 @@ message WindowInfo {
 message GetAppInfoRequest {
   uint32 pid = 1;
   bool preview = 2;
+  // Defaults to "local" when omitted.
+  optional string node_id = 3;
 }
 // Inspection never changes window state.
 message GetAppInfoResponse {
@@ -67,7 +77,11 @@ message GetAppInfoResponse {
   }
 }
 // Windows lets the backend take focus only when the foreground process allows it before the request.
-message FocusAppRequest { uint32 pid = 1; }
+message FocusAppRequest {
+  uint32 pid = 1;
+  // Defaults to "local" when omitted.
+  optional string node_id = 2;
+}
 message FocusAppResponse {}
 message AttachRequest {
   uint32 pid = 1;
@@ -75,6 +89,8 @@ message AttachRequest {
   optional string host_kind = 2;
   // Defaults to the host kind.
   optional string name = 3;
+  // Defaults to "local" when omitted.
+  optional string node_id = 4;
 }
 // Sent once the injected Bridge registers.
 message AttachResponse { App app = 1; }
@@ -117,12 +133,19 @@ message ExecuteRequest {
   optional string filename = 5;
   // False waits for the terminal result. True returns RUNNING after submission.
   bool detach = 6;
+  // Optional wait timeout in milliseconds; must be > 0 and mutually exclusive with detach.
+  optional uint64 timeout_ms = 7;
+  // Optional node disambiguator when the same instance is reachable via multiple routes.
+  optional string node_id = 8;
 }
 message ExecuteResponse {
   string execution_id = 1;
   ExecutionStatus status = 2;
   optional string traceback = 3;
   Failure error = 4;
+  // True when timeout_ms elapsed while the execution remained RUNNING on the host.
+  bool timed_out = 5;
+  // Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
 }
 
 enum ExecutionView {
@@ -144,6 +167,7 @@ message Execution {
   Failure error = 10;
   optional string updated_at = 11;
   optional string code = 12;
+  // Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
 }
 message GetExecutionRequest {
   string workflow_id = 1;
@@ -151,3 +175,114 @@ message GetExecutionRequest {
   ExecutionView view = 3;
 }
 message GetExecutionResponse { Execution execution = 1; }
+
+// Node and Peer remote assistance local control messages (loopback control endpoint only).
+message NodeInfo {
+  string node_id = 1;
+  string name = 2;
+  bool local = 3;
+  string role = 4;
+  PeerState state = 5;
+  repeated string capabilities = 6;
+  optional string connected_at = 7;
+  optional string last_activity_at = 8;
+}
+message ListNodesRequest {}
+message ListNodesResponse { repeated NodeInfo nodes = 1; }
+
+message PeerSessionInfo {
+  string peer_id = 1;
+  string role = 2;
+  string name = 3;
+  PeerState state = 4;
+  repeated string capabilities = 5;
+  string created_at = 6;
+  optional string expires_at = 7;
+  optional string connected_at = 8;
+  optional string last_activity_at = 9;
+  optional string end_reason = 10;
+  optional string remote_address = 11;
+}
+
+message CreateRemoteInviteRequest {
+  string name = 1;
+  optional uint64 ttl_ms = 2;
+}
+message CreateRemoteInviteResponse {
+  string peer_id = 1;
+  string invite = 2;
+  string expires_at = 3;
+  repeated string addresses = 4;
+  string fingerprint = 5;
+}
+
+message WaitForPeerRequest {
+  string peer_id = 1;
+  optional uint64 timeout_ms = 2;
+}
+message WaitForPeerResponse {
+  PeerSessionInfo peer = 1;
+}
+
+message ListPeersRequest {}
+message ListPeersResponse {
+  repeated PeerSessionInfo outbound = 1;
+  PeerSessionInfo inbound = 2;
+  repeated PeerSessionInfo recent_ended = 3;
+}
+
+message RevokePeerRequest {
+  string peer_id = 1;
+}
+message RevokePeerResponse {
+  PeerSessionInfo peer = 1;
+}
+
+message InspectRemoteInviteRequest {
+  string invite = 1;
+}
+message InspectRemoteInviteResponse {
+  string peer_id = 1;
+  string initiator_name = 2;
+  string initiator_flint_version = 3;
+  string expires_at = 4;
+  repeated string capabilities = 5;
+  string selected_address = 6;
+  string fingerprint = 7;
+}
+
+message JoinRemoteSessionRequest {
+  string invite = 1;
+  string node_name = 2;
+  optional string expected_peer_id = 3;
+  repeated string accepted_capabilities = 4;
+}
+message JoinRemoteSessionResponse {
+  PeerSessionInfo session = 1;
+}
+
+message SetInboundAssistPausedRequest {
+  bool paused = 1;
+}
+message SetInboundAssistPausedResponse {
+  PeerSessionInfo session = 1;
+}
+
+message LeaveInboundAssistRequest {}
+message LeaveInboundAssistResponse {
+  PeerSessionInfo session = 1;
+}
+
+message RemoteActivityEntry {
+  string timestamp = 1;
+  string action = 2;
+  string target = 3;
+  string outcome = 4;
+  string summary = 5;
+}
+message GetInboundActivityRequest {
+  uint32 limit = 1;
+}
+message GetInboundActivityResponse {
+  repeated RemoteActivityEntry entries = 1;
+}

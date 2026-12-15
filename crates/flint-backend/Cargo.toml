@@ -21,6 +21,12 @@ chrono.workspace = true
 anyhow.workspace = true
 tempfile.workspace = true
 sysinfo = { workspace = true, features = ["network"] }
+rustls.workspace = true
+tokio-rustls.workspace = true
+rcgen.workspace = true
+
+[dev-dependencies]
+flint-contracts = { workspace = true, features = ["protocol", "test-runtime"] }
 
 [lints]
 workspace = true

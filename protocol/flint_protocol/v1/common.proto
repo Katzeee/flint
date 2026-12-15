@@ -8,6 +8,17 @@ enum ExecutionStatus {
   EXECUTION_STATUS_FAILED = 2;
 }
 
+// Lifecycle states of a peer-to-peer remote assistance session.
+enum PeerState {
+  PEER_STATE_PENDING = 0;
+  PEER_STATE_CONNECTING = 1;
+  PEER_STATE_CONNECTED = 2;
+  PEER_STATE_PAUSED = 3;
+  PEER_STATE_OFFLINE = 4;
+  PEER_STATE_CLOSING = 5;
+  PEER_STATE_ENDED = 6;
+}
+
 // Codes are stable, nonempty machine-readable identifiers. Unknown codes are preserved.
 // The message is human-readable diagnostic context; callers must not parse it.
 message Failure {

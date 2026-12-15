@@ -9,7 +9,7 @@ function drain() {
   while (running < 2 && pending.length) pending.shift()!();
 }
 
-export function loadWindowPreview(pid: number, signal: AbortSignal) {
+export function loadWindowPreview(pid: number, nodeId: string | null, signal: AbortSignal) {
   return new Promise<AppInfo>((resolve, reject) => {
     const cancel = () => {
       const index = pending.indexOf(start);
@@ -19,7 +19,7 @@ export function loadWindowPreview(pid: number, signal: AbortSignal) {
     const start = () => {
       signal.removeEventListener("abort", cancel);
       running += 1;
-      void readAppInfo(pid, true)
+      void readAppInfo(pid, true, nodeId)
         .then(resolve, reject)
         .finally(() => {
           running -= 1;

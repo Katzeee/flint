@@ -116,6 +116,7 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
         .type_attribute(".", "#[derive(serde::Serialize, serde::Deserialize)]")
         .type_attribute(".", "#[cfg_attr(feature = \"typescript\", derive(specta::Type))]")
         .enum_attribute("ExecutionStatus", "#[serde(rename_all = \"snake_case\")]")
+        .enum_attribute("PeerState", "#[serde(rename_all = \"snake_case\")]")
         .enum_attribute("GetAppInfoResponse.preview", "#[serde(rename_all = \"snake_case\")]")
         .field_attribute(
             "GetAppInfoResponse.preview.png",
@@ -125,7 +126,11 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
             "GetAppInfoResponse.preview.png",
             "#[serde(with = \"serde_with::As::<serde_with::base64::Base64>\")]",
         );
-    for status in ["ExecuteResponse.status", "Execution.status"] {
+    for status in [
+        "ExecuteResponse.status",
+        "Execution.status",
+        "PeerExecuteResponse.status",
+    ] {
         config
             .field_attribute(
                 status,
@@ -136,13 +141,40 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
                 "#[serde(with = \"serde_with::As::<serde_with::TryFromInto<ExecutionStatus>>\")]",
             );
     }
+    for peer_state in ["NodeInfo.state", "PeerSessionInfo.state"] {
+        config
+            .field_attribute(
+                peer_state,
+                "#[cfg_attr(feature = \"typescript\", specta(type = PeerState))]",
+            )
+            .field_attribute(
+                peer_state,
+                "#[serde(with = \"serde_with::As::<serde_with::TryFromInto<PeerState>>\")]",
+            );
+    }
     for optional in [
         "ExecuteResponse.traceback",
         "ExecuteResponse.error",
         "Execution.code",
         "GetAppInfoResponse.preview",
+        "PeerExecuteResponse.traceback",
+        "PeerExecuteResponse.error",
+        "PeerSessionInfo.expires_at",
+        "PeerSessionInfo.connected_at",
+        "PeerSessionInfo.last_activity_at",
+        "PeerSessionInfo.end_reason",
+        "PeerSessionInfo.remote_address",
+        "NodeInfo.connected_at",
+        "NodeInfo.last_activity_at",
     ] {
         config.field_attribute(optional, "#[serde(skip_serializing_if = \"Option::is_none\")]");
+    }
+    config.field_attribute(
+        "ExecuteResponse.timed_out",
+        "#[serde(default, skip_serializing_if = \"std::ops::Not::not\")]",
+    );
+    for defaulted in ["App.node_id", "App.node_name"] {
+        config.field_attribute(defaulted, "#[serde(default)]");
     }
     config
         .out_dir(&generated)

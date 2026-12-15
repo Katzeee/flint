@@ -22,8 +22,12 @@ mod apps;
 mod bridge;
 mod control;
 mod executions;
+mod peer;
+mod shell;
 mod state;
 
+use peer::PeerManager;
+use shell::LocalShell;
 use state::State;
 
 const FIRST_MESSAGE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -61,6 +65,8 @@ struct Shared {
     config: Config,
     state: Mutex<State>,
     store: Store,
+    shell: LocalShell,
+    peers: PeerManager,
     shutdown: CancellationToken,
 }
 
@@ -83,7 +89,7 @@ impl BackendHandle {
     /// Refuses new work; the caller ends the service once it has replied.
     fn begin_stop(&self) -> Result<(), BackendBusy> {
         let mut state = self.0.state.lock().unwrap();
-        if !state.jobs.is_empty() {
+        if !state.jobs.is_empty() || self.0.shell.active_count() > 0 || self.0.peers.active_remote_executions() > 0 {
             return Err(BackendBusy);
         }
         state.stopping = true;
@@ -138,10 +144,14 @@ impl Backend {
         let control = listen(config.endpoints.control).await?;
         let bridge = listen(config.endpoints.bridge).await?;
         let store = Store::open(config.state.workflows()).context("cannot open the workflow store")?;
+        let shell = LocalShell::new(config.state.root().to_path_buf());
+        let peers = PeerManager::new().context("cannot initialize peer TLS identity")?;
         let shared = Shared {
             config,
             state: Mutex::new(State::default()),
             store,
+            shell,
+            peers,
             shutdown: CancellationToken::new(),
         };
         Ok(Self {
@@ -172,14 +182,17 @@ impl Backend {
                     let expired: Vec<_> = self.handle.0.state.lock().unwrap().sessions.iter()
                         .filter(|(_,s)| s.heartbeat.elapsed() > HEARTBEAT_IDLE_TIMEOUT).map(|(id,_)| id.clone()).collect();
                     for id in expired { disconnect(&self.handle, &id); }
+                    self.handle.0.peers.sweep(&self.handle).await;
                 }
                 _ = tasks.join_next(), if !tasks.is_empty() => {}
             }
         }
+        self.handle.0.peers.shutdown_all(&self.handle).await;
         let ids: Vec<_> = self.handle.0.state.lock().unwrap().sessions.keys().cloned().collect();
         for id in ids {
             disconnect(&self.handle, &id);
         }
+        self.handle.0.shell.terminate_all();
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
         Ok(())
@@ -188,5 +201,5 @@ impl Backend {
 
 fn disconnect(backend: &BackendHandle, session_id: &str) {
     let jobs = backend.0.state.lock().unwrap().remove_session(session_id);
-    executions::fail_disconnected(backend, jobs);
+    executions::fail_disconnected(jobs);
 }

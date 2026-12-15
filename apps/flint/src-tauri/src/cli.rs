@@ -22,12 +22,14 @@ enum Command {
     Stop,
     Serve,
     Gui,
-    /// List host applications: connected instances and processes on the backend's machine that can connect.
+    /// List host applications: connected instances and processes on available nodes.
     ///
-    /// Process operations (attach, info, focus) take an application's pid; exec takes its instance_id.
+    /// Process operations (attach, info, focus) take an application's pid (and optional --node); exec takes its instance_id.
     Apps {
         #[arg(long, help = "Only list applications of this host kind")]
         host: Option<String>,
+        #[arg(long, help = "Only list applications on this node (e.g. local or a peer_id)")]
+        node: Option<String>,
         #[command(subcommand)]
         command: Option<AppCommand>,
     },
@@ -51,6 +53,13 @@ enum Command {
         #[command(subcommand)]
         command: BridgeCommand,
     },
+    /// List available nodes: local workstation and connected remote peers.
+    Nodes,
+    /// Manage peer-to-peer LAN remote assistance sessions.
+    Remote {
+        #[command(subcommand)]
+        command: RemoteCommand,
+    },
     /// Inject the Bridge into a running host process and confirm it connects.
     Attach(Attach),
 }
@@ -58,6 +67,8 @@ enum Command {
 struct Attach {
     #[arg(long)]
     pid: u32,
+    #[arg(long, help = "Target node ID (defaults to local)")]
+    node: Option<String>,
     #[arg(
         long,
         value_parser = host_kind_parser(),
@@ -78,6 +89,8 @@ enum AppCommand {
     Info {
         #[arg(long)]
         pid: u32,
+        #[arg(long, help = "Target node ID (defaults to local)")]
+        node: Option<String>,
         #[arg(
             long,
             help = "Capture and include a base64 PNG; unavailable captures include a reason"
@@ -88,7 +101,73 @@ enum AppCommand {
     Focus {
         #[arg(long)]
         pid: u32,
+        #[arg(long, help = "Target node ID (defaults to local)")]
+        node: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum RemoteCommand {
+    /// Create a one-time LAN invite URI (with pinned TLS 1.3 public-key fingerprint).
+    Invite {
+        #[arg(long, default_value = "", help = "Display name shown to the helper during preflight")]
+        name: String,
+        #[arg(
+            long,
+            value_parser = parse_positive_duration_ms,
+            help = "Optional invite TTL (e.g. 30m, 600s; capped at 30m)"
+        )]
+        ttl: Option<u64>,
+    },
+    /// Wait until an invited remote peer reaches Connected (or terminates).
+    Wait {
+        #[arg(long)]
+        peer_id: String,
+        #[arg(
+            long,
+            value_parser = parse_positive_duration_ms,
+            help = "Optional wait timeout (e.g. 5m, 30s)"
+        )]
+        timeout: Option<u64>,
+    },
+    /// List active/pending outbound peers, any active inbound assistance session, and recent ended sessions.
+    List,
+    /// Cancel a pending invite or disconnect and revoke an outbound peer immediately.
+    Revoke {
+        #[arg(long)]
+        peer_id: String,
+    },
+    /// Inspect an invite over pinned TLS 1.3 without consuming it.
+    Inspect(InviteInput),
+    /// Authorize and join an initiator's remote assistance session over pinned TLS 1.3.
+    Join {
+        #[command(flatten)]
+        input: InviteInput,
+        #[arg(long, default_value = "", help = "Node name reported to the initiator")]
+        name: String,
+        #[arg(long, help = "Skip interactive confirmation prompt")]
+        yes: bool,
+    },
+    /// Pause the active inbound remote assistance session (blocks new RPCs and terminates remote shell jobs).
+    Pause,
+    /// Resume a paused inbound remote assistance session.
+    Resume,
+    /// End the active inbound remote assistance session immediately and revoke its credential.
+    Leave,
+    /// View the in-memory activity audit log of the active/recent inbound assistance session.
+    Activity {
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+}
+
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("invite_source").required(true).args(["invite", "stdin"])))]
+struct InviteInput {
+    #[arg(help = "Invite URI (prefer --stdin to avoid recording secrets in shell history or process args)")]
+    invite: Option<String>,
+    #[arg(long, help = "Read the invite URI from standard input")]
+    stdin: bool,
 }
 
 #[derive(Subcommand)]
@@ -137,8 +216,25 @@ struct Execute {
     workflow_id: String,
     #[arg(long, default_value = "")]
     name: String,
-    #[arg(short = 'd', long, help = "Return after submission without waiting for completion")]
+    #[arg(
+        long,
+        help = "Optional node ID to disambiguate when the same instance is reachable via multiple routes"
+    )]
+    node: Option<String>,
+    #[arg(
+        short = 'd',
+        long,
+        conflicts_with = "timeout",
+        help = "Return after submission without waiting for completion"
+    )]
     detach: bool,
+    #[arg(
+        long,
+        value_parser = parse_positive_duration_ms,
+        conflicts_with = "detach",
+        help = "Wait at most this long (e.g. 30, 30s, 2m, 500ms); returns RUNNING with exit code 124 on timeout without killing the task"
+    )]
+    timeout: Option<u64>,
     #[arg(long, help = "Pass code inline, e.g. a short snippet")]
     code: Option<String>,
     #[arg(long, help = "Read code from standard input, e.g. multiline code or a pipeline")]
@@ -146,27 +242,76 @@ struct Execute {
     #[arg(long, help = "Read code from a script file and include its filename")]
     file: Option<PathBuf>,
 }
+
+fn parse_positive_duration_ms(raw: &str) -> std::result::Result<u64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("duration must not be empty".into());
+    }
+    let (digits, multiplier) = if let Some(s) = trimmed.strip_suffix("ms") {
+        (s, 1u64)
+    } else if let Some(s) = trimmed.strip_suffix('s') {
+        (s, 1_000u64)
+    } else if let Some(s) = trimmed.strip_suffix('m') {
+        (s, 60_000u64)
+    } else if let Some(s) = trimmed.strip_suffix('h') {
+        (s, 3_600_000u64)
+    } else {
+        (trimmed, 1_000u64)
+    };
+    let value: u64 = digits
+        .parse()
+        .map_err(|_| format!("invalid duration {raw:?}; expected e.g. 30, 30s, 2m, or 500ms"))?;
+    let ms = value
+        .checked_mul(multiplier)
+        .ok_or_else(|| format!("duration {raw:?} overflows"))?;
+    if ms == 0 {
+        return Err(
+            "duration must be greater than 0; use -d/--detach for async submit, or omit --timeout to wait indefinitely"
+                .into(),
+        );
+    }
+    Ok(ms)
+}
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Output {
     Status(Option<application::PingResponse>),
     Stopped(application::BackendStopped),
-    Apps { apps: Vec<application::App> },
+    Apps {
+        apps: Vec<application::App>,
+    },
     App(application::App),
     Workflow(application::StartWorkflowResponse),
     Executed(application::ExecuteResponse),
     Execution(application::Execution),
     Exported(application::ExportResult),
-    Token { token: String },
+    Token {
+        token: String,
+    },
     AppInfo(application::GetAppInfoResponse),
-    Focused { pid: u32, focused: bool },
+    Focused {
+        pid: u32,
+        focused: bool,
+    },
+    Nodes {
+        nodes: Vec<application::NodeInfo>,
+    },
+    RemoteInvite(application::CreateRemoteInviteResponse),
+    RemotePeers(application::ListPeersResponse),
+    RemoteSession(application::PeerSessionInfo),
+    RemoteInspect(application::InspectRemoteInviteResponse),
+    RemoteActivity {
+        entries: Vec<application::RemoteActivityEntry>,
+    },
 }
 impl Output {
     fn print(self, json: bool) -> Result<i32> {
-        let failed = match &self {
-            Self::Executed(result) => result.status() == ExecutionStatus::Failed,
-            Self::Execution(result) => result.status() == ExecutionStatus::Failed,
-            _ => false,
+        let exit_code = match &self {
+            Self::Executed(result) if result.timed_out => 124,
+            Self::Executed(result) if result.status() == ExecutionStatus::Failed => 1,
+            Self::Execution(result) if result.status() == ExecutionStatus::Failed => 1,
+            _ => 0,
         };
         let text = if json {
             serde_json::to_string(&self)
@@ -175,7 +320,7 @@ impl Output {
         }
         .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
         println!("{text}");
-        Ok(i32::from(failed))
+        Ok(exit_code)
     }
 }
 
@@ -239,6 +384,24 @@ fn run_command(command: Command) -> Result<Option<Output>> {
         return Ok(None);
     }
     // File and terminal input belong to the CLI, before any product operation.
+    let mut invite_text: Option<String> = None;
+    let read_invite_input = |input: &InviteInput| -> Result<String> {
+        if input.stdin {
+            let mut raw = String::new();
+            std::io::stdin()
+                .read_to_string(&mut raw)
+                .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
+            Ok(raw.trim().to_string())
+        } else {
+            Ok(input.invite.clone().unwrap_or_default().trim().to_string())
+        }
+    };
+    if let Command::Remote {
+        command: RemoteCommand::Inspect(ref input) | RemoteCommand::Join { ref input, .. },
+    } = command
+    {
+        invite_text = Some(read_invite_input(input)?);
+    }
     let execute = if let Command::Exec(ref e) = command {
         let (code, filename) = if let Some(path) = &e.file {
             let path = path
@@ -265,6 +428,8 @@ fn run_command(command: Command) -> Result<Option<Output>> {
             code,
             filename,
             detach: e.detach,
+            timeout_ms: e.timeout,
+            node_id: e.node.clone(),
         })
     } else {
         None
@@ -278,7 +443,7 @@ fn run_command(command: Command) -> Result<Option<Output>> {
         }
         tokio::select! {
             _ = tokio::signal::ctrl_c() => Err(Failure::new(FailureCode::Interrupted)),
-            result = dispatch(command, execute) => result.map(Some),
+            result = dispatch(command, execute, invite_text) => result.map(Some),
         }
     });
     // A native operation that times out must not hold the CLI process open.
@@ -286,23 +451,27 @@ fn run_command(command: Command) -> Result<Option<Output>> {
     result
 }
 
-async fn dispatch(command: Command, execute: Option<ExecuteRequest>) -> Result<Output> {
+async fn dispatch(command: Command, execute: Option<ExecuteRequest>, invite_text: Option<String>) -> Result<Output> {
     Ok(match command {
         Command::Start => Output::Status(Some(Application::load()?.start_backend().await?)),
         Command::Status => Output::Status(Application::load()?.backend_status().await?),
         Command::Stop => Output::Stopped(Application::load()?.stop_backend().await?),
-        Command::Apps { host, command: None } => Output::Apps {
-            apps: running_application().await?.apps(host).await?,
+        Command::Apps {
+            host,
+            node,
+            command: None,
+        } => Output::Apps {
+            apps: running_application().await?.apps(host, node).await?,
         },
         Command::Apps {
-            command: Some(AppCommand::Info { pid, preview }),
+            command: Some(AppCommand::Info { pid, node, preview }),
             ..
-        } => Output::AppInfo(running_application().await?.app_info(pid, preview).await?),
+        } => Output::AppInfo(running_application().await?.app_info(pid, preview, node).await?),
         Command::Apps {
-            command: Some(AppCommand::Focus { pid }),
+            command: Some(AppCommand::Focus { pid, node }),
             ..
         } => {
-            running_application().await?.focus_app(pid).await?;
+            running_application().await?.focus_app(pid, node).await?;
             Output::Focused { pid, focused: true }
         }
         Command::Workflow { name, description } => Output::Workflow(
@@ -332,7 +501,62 @@ async fn dispatch(command: Command, execute: Option<ExecuteRequest>) -> Result<O
                     .await?,
             )
         }
-        Command::Attach(a) => Output::App(running_application().await?.attach(a.pid, a.host_kind, a.name).await?),
+        Command::Nodes => Output::Nodes {
+            nodes: running_application().await?.nodes().await?,
+        },
+        Command::Remote { command } => match command {
+            RemoteCommand::Invite { name, ttl } => {
+                Output::RemoteInvite(running_application().await?.create_remote_invite(name, ttl).await?)
+            }
+            RemoteCommand::Wait { peer_id, timeout } => {
+                Output::RemoteSession(running_application().await?.wait_for_peer(peer_id, timeout).await?)
+            }
+            RemoteCommand::List => Output::RemotePeers(running_application().await?.list_peers().await?),
+            RemoteCommand::Revoke { peer_id } => {
+                Output::RemoteSession(running_application().await?.revoke_peer(peer_id).await?)
+            }
+            RemoteCommand::Inspect(_) => {
+                let invite = invite_text.expect("invite is read before dispatch");
+                Output::RemoteInspect(running_application().await?.inspect_remote_invite(invite).await?)
+            }
+            RemoteCommand::Join { name, yes, .. } => {
+                let invite = invite_text.expect("invite is read before dispatch");
+                let app = running_application().await?;
+                let inspected = app.inspect_remote_invite(invite.clone()).await?;
+                if !yes {
+                    return Err(Failure::with_message(
+                        FailureCode::InvalidArguments,
+                        format!(
+                            "review initiator {:?} ({}, expires {}, capabilities {:?}) and re-run with --yes to authorize",
+                            inspected.initiator_name,
+                            inspected.selected_address,
+                            inspected.expires_at,
+                            inspected.capabilities
+                        ),
+                    ));
+                }
+                Output::RemoteSession(
+                    app.join_remote_session(invite, name, Some(inspected.peer_id), inspected.capabilities)
+                        .await?,
+                )
+            }
+            RemoteCommand::Pause => {
+                Output::RemoteSession(running_application().await?.set_inbound_assist_paused(true).await?)
+            }
+            RemoteCommand::Resume => {
+                Output::RemoteSession(running_application().await?.set_inbound_assist_paused(false).await?)
+            }
+            RemoteCommand::Leave => Output::RemoteSession(running_application().await?.leave_inbound_assist().await?),
+            RemoteCommand::Activity { limit } => Output::RemoteActivity {
+                entries: running_application().await?.inbound_activity(limit).await?,
+            },
+        },
+        Command::Attach(a) => Output::App(
+            running_application()
+                .await?
+                .attach(a.pid, a.host_kind, a.name, a.node)
+                .await?,
+        ),
         Command::Bridge {
             command: BridgeCommand::Export { target, output },
         } => Output::Exported(Application::export_bridge(target, output).await?),

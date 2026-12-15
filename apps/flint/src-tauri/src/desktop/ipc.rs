@@ -1,7 +1,8 @@
 //! Desktop IPC commands and the registry used by both Tauri and binding generation.
 use crate::application::{
-    App, Application, ApplicationInfo, BackendStopped, Failure, GetAppInfoResponse, HostKind, PingResponse, Snapshot,
-    Workflow, WorkflowSummary,
+    App, Application, ApplicationInfo, BackendStopped, CreateRemoteInviteResponse, Failure, GetAppInfoResponse,
+    HostKind, InspectRemoteInviteResponse, ListPeersResponse, NodeInfo, PeerSessionInfo, PingResponse,
+    RemoteActivityEntry, Snapshot, Workflow, WorkflowSummary,
 };
 use strum::IntoEnumIterator;
 use tauri_plugin_decoration::WebviewWindowExt;
@@ -22,14 +23,15 @@ async fn app_info(
     state: tauri::State<'_, Application>,
     pid: u32,
     preview: bool,
+    node_id: Option<String>,
 ) -> Result<GetAppInfoResponse, Failure> {
-    state.app_info(pid, preview).await
+    state.app_info(pid, preview, node_id).await
 }
 
 #[tauri::command]
 #[specta::specta]
-async fn focus_app(state: tauri::State<'_, Application>, pid: u32) -> Result<(), Failure> {
-    state.focus_app(pid).await
+async fn focus_app(state: tauri::State<'_, Application>, pid: u32, node_id: Option<String>) -> Result<(), Failure> {
+    state.focus_app(pid, node_id).await
 }
 
 // A failed activation restores the native frame before it resolves, so either mode leaves a usable window.
@@ -57,8 +59,8 @@ async fn snapshot(state: tauri::State<'_, Application>) -> Result<Snapshot, Fail
 
 #[tauri::command]
 #[specta::specta]
-async fn attach(state: tauri::State<'_, Application>, pid: u32) -> Result<App, Failure> {
-    state.attach(pid, None, None).await
+async fn attach(state: tauri::State<'_, Application>, pid: u32, node_id: Option<String>) -> Result<App, Failure> {
+    state.attach(pid, None, None, node_id).await
 }
 
 #[tauri::command]
@@ -97,6 +99,81 @@ async fn stop_backend(state: tauri::State<'_, Application>) -> Result<BackendSto
     state.stop_backend().await
 }
 
+#[tauri::command]
+#[specta::specta]
+async fn nodes(state: tauri::State<'_, Application>) -> Result<Vec<NodeInfo>, Failure> {
+    state.nodes().await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn list_peers(state: tauri::State<'_, Application>) -> Result<ListPeersResponse, Failure> {
+    state.list_peers().await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn create_remote_invite(
+    state: tauri::State<'_, Application>,
+    name: String,
+    ttl_ms: Option<u64>,
+) -> Result<CreateRemoteInviteResponse, Failure> {
+    state.create_remote_invite(name, ttl_ms).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn revoke_peer(state: tauri::State<'_, Application>, peer_id: String) -> Result<PeerSessionInfo, Failure> {
+    state.revoke_peer(peer_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn inspect_remote_invite(
+    state: tauri::State<'_, Application>,
+    invite: String,
+) -> Result<InspectRemoteInviteResponse, Failure> {
+    state.inspect_remote_invite(invite).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn join_remote_session(
+    state: tauri::State<'_, Application>,
+    invite: String,
+    node_name: String,
+    expected_peer_id: Option<String>,
+    accepted_capabilities: Vec<String>,
+) -> Result<PeerSessionInfo, Failure> {
+    state
+        .join_remote_session(invite, node_name, expected_peer_id, accepted_capabilities)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn set_inbound_assist_paused(
+    state: tauri::State<'_, Application>,
+    paused: bool,
+) -> Result<PeerSessionInfo, Failure> {
+    state.set_inbound_assist_paused(paused).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn leave_inbound_assist(state: tauri::State<'_, Application>) -> Result<PeerSessionInfo, Failure> {
+    state.leave_inbound_assist().await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn inbound_activity(
+    state: tauri::State<'_, Application>,
+    limit: u32,
+) -> Result<Vec<RemoteActivityEntry>, Failure> {
+    state.inbound_activity(limit).await
+}
+
 /// The command and event catalog shared by the desktop and `cargo codegen`.
 pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new()
@@ -111,7 +188,16 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             app_info,
             focus_app,
             start_backend,
-            stop_backend
+            stop_backend,
+            nodes,
+            list_peers,
+            create_remote_invite,
+            revoke_peer,
+            inspect_remote_invite,
+            join_remote_session,
+            set_inbound_assist_paused,
+            leave_inbound_assist,
+            inbound_activity
         ])
         .events(tauri_specta::collect_events![DesktopOpened])
         .constant(

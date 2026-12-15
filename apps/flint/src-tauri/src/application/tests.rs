@@ -74,7 +74,12 @@ fn offline_queries_do_not_start_backend() -> Result<()> {
         let snapshot = api.snapshot().await?;
         assert!(snapshot.backend.is_none());
         assert!(snapshot.apps.is_empty());
-        assert!(api.apps(None).await.unwrap_err().is(FailureCode::BackendUnavailable));
+        assert!(
+            api.apps(None, None)
+                .await
+                .unwrap_err()
+                .is(FailureCode::BackendUnavailable)
+        );
         Ok::<_, anyhow::Error>(())
     })?;
     assert!(!directory.path().join("runtime").exists());

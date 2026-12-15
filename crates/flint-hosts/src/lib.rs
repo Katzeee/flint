@@ -7,6 +7,7 @@ mod attach;
 mod bridge;
 mod layout;
 mod platform;
+pub mod shell;
 mod window;
 pub use attach::{Unsupported, attach_outcome, attachment};
 pub use bridge::Attach;

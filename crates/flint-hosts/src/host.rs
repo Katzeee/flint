@@ -19,6 +19,7 @@ pub enum HostKind {
     Unity,
     StandalonePython,
     StandaloneCsharp,
+    Shell,
 }
 
 impl HostKind {
@@ -31,6 +32,7 @@ impl HostKind {
             Self::Unity => "Unity",
             Self::StandalonePython => "Python",
             Self::StandaloneCsharp => "C#",
+            Self::Shell => "Shell",
         }
     }
 
@@ -58,7 +60,7 @@ impl HostKind {
                                 .starts_with("assetimportworker")
                     })
             }
-            Self::StandalonePython | Self::StandaloneCsharp => false,
+            Self::StandalonePython | Self::StandaloneCsharp | Self::Shell => false,
         }
     }
 }

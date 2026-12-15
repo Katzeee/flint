@@ -2,8 +2,15 @@ import { commands, events, type Failure, type Snapshot } from "./generated/bindi
 
 export type {
   App,
+  CreateRemoteInviteResponse,
   Failure,
+  InspectRemoteInviteResponse,
+  ListPeersResponse_Serialize as PeersState,
+  NodeInfo_Serialize as NodeInfo,
+  PeerSessionInfo_Serialize as PeerSession,
+  PeerState,
   PingResponse as BackendStatus,
+  RemoteActivityEntry,
   Snapshot,
   GetAppInfoResponse_Serialize as AppInfo,
   Execution_Serialize as Execution,
@@ -57,16 +64,57 @@ export function readBridgeToken() {
   return withFailure(commands.bridgeToken());
 }
 
-export function readAppInfo(pid: number, preview = false) {
-  return withFailure(commands.appInfo(pid, preview));
+export function readAppInfo(pid: number, preview = false, nodeId: string | null = null) {
+  return withFailure(commands.appInfo(pid, preview, nodeId));
 }
 
-export function focusApp(pid: number) {
-  return withFailure(commands.focusApp(pid));
+export function focusApp(pid: number, nodeId: string | null = null) {
+  return withFailure(commands.focusApp(pid, nodeId));
 }
 
-export function attachApp(pid: number) {
-  return withFailure(commands.attach(pid));
+export function attachApp(pid: number, nodeId: string | null = null) {
+  return withFailure(commands.attach(pid, nodeId));
+}
+
+export function readNodes() {
+  return withFailure(commands.nodes());
+}
+
+export function readPeers() {
+  return withFailure(commands.listPeers());
+}
+
+export function createRemoteInvite(name = "", ttlMs: number | null = null) {
+  return withFailure(commands.createRemoteInvite(name, ttlMs));
+}
+
+export function revokePeer(peerId: string) {
+  return withFailure(commands.revokePeer(peerId));
+}
+
+export function inspectRemoteInvite(invite: string) {
+  return withFailure(commands.inspectRemoteInvite(invite));
+}
+
+export function joinRemoteSession(
+  invite: string,
+  nodeName = "",
+  expectedPeerId: string | null = null,
+  acceptedCapabilities: string[] = [],
+) {
+  return withFailure(commands.joinRemoteSession(invite, nodeName, expectedPeerId, acceptedCapabilities));
+}
+
+export function setInboundAssistPaused(paused: boolean) {
+  return withFailure(commands.setInboundAssistPaused(paused));
+}
+
+export function leaveInboundAssist() {
+  return withFailure(commands.leaveInboundAssist());
+}
+
+export function readInboundActivity(limit = 50) {
+  return withFailure(commands.inboundActivity(limit));
 }
 
 // Launching flint while the desktop runs reopens this window instead of starting another desktop.

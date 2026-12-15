@@ -197,6 +197,7 @@ test("desktop navigation preserves connection identity and asynchronous selectio
             control_endpoint: "127.0.0.1:6322",
           };
         if (command === "start_backend") return window.__mockSnapshot.backend;
+        if (command === "list_peers") return { outbound: [], inbound: null, recent_ended: [] };
         throw new Error(`Unexpected command: ${command}`);
       };
     });
@@ -215,6 +216,7 @@ test("desktop navigation preserves connection identity and asynchronous selectio
     await page.getByText("Ready to execute", { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.__invokeCalls.find((call) => call.command === "attach").args), {
       pid: 4520,
+      nodeId: null,
     });
     const pollsBeforeRelease = await page.evaluate(() => {
       window.__attachReappeared = false;
@@ -345,6 +347,7 @@ test("backend controls recover from refusal and preserve pending work across nav
         if (command === "activate_title_bar") return "custom";
         if (command === "snapshot") return structuredClone(window.__mockSnapshot);
         if (command === "candidates") return [];
+        if (command === "list_peers") return { outbound: [], inbound: null, recent_ended: [] };
         if (command === "desktop_info")
           return {
             version: "0.1.0",

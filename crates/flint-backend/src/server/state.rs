@@ -1,6 +1,7 @@
-use flint_contracts::protocol::{Envelope, ExecuteResponse, RegisterInstance};
+use crate::server::executions::ExecutionSink;
+use flint_contracts::protocol::{Envelope, RegisterInstance};
 use std::{collections::HashMap, time::Instant};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -12,9 +13,7 @@ pub(super) struct Session {
 }
 pub(super) struct Job {
     pub(super) session_id: String,
-    pub(super) workflow: String,
-    pub(super) execution: String,
-    pub(super) result: oneshot::Sender<ExecuteResponse>,
+    pub(super) sink: ExecutionSink,
 }
 #[derive(Default)]
 pub(super) struct State {

@@ -35,9 +35,9 @@ impl From<ControlError> for Failure {
 type Result<T> = std::result::Result<T, ControlError>;
 
 async fn request_until(endpoint: SocketAddr, payload: Payload, deadline: Instant) -> Result<Payload> {
-    // The backend bounds its own wait for a host.
+    // The backend bounds its own wait for a host or peer wait request.
     let awaits_host = matches!(&payload, Payload::ExecuteRequest(request) if !request.detach)
-        || matches!(&payload, Payload::AttachRequest(_));
+        || matches!(&payload, Payload::AttachRequest(_) | Payload::WaitForPeerRequest(_));
     let id = Uuid::new_v4().simple().to_string();
     let send = async {
         let socket = TcpStream::connect(endpoint).await?;
@@ -255,7 +255,7 @@ impl Application {
         let Some(backend) = self.backend_status().await? else {
             return Ok(stopped);
         };
-        match self.apps(None).await {
+        match self.apps(None, None).await {
             Ok(apps) => Ok(Snapshot {
                 backend: Some(backend),
                 apps,

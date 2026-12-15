@@ -1,0 +1,201 @@
+//! Shared Peer remote assistance constants, invite URI codec, secret hashing, and address policy.
+
+use anyhow::{Context, Result};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+
+pub const LOCAL_NODE_ID: &str = "local";
+pub const PEER_PROTOCOL_VERSION: u32 = 1;
+pub const DEFAULT_CAPABILITIES: &[&str] = &["apps", "shell", "attach", "preview", "exec"];
+
+pub const MAX_INVITE_ADDRESSES: usize = 8;
+pub const PEER_PREAUTH_MAX_FRAME_BYTES: usize = 64 * 1024;
+pub const PEER_PREAUTH_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub const INVITE_TTL: Duration = Duration::from_secs(30 * 60);
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+pub const RECONNECT_WINDOW: Duration = Duration::from_secs(2 * 60);
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+pub const GOODBYE_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+pub const PEER_LIST_APPS_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub const INVITE_URI_PREFIX: &str = "flint://assist?v=1&p=";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitePayload {
+    pub v: u32,
+    pub addrs: Vec<String>,
+    /// Base64URL-encoded SHA-256 fingerprint of the initiator's ephemeral TLS public key (SPKI DER).
+    pub fp: String,
+    /// High-entropy 256-bit one-time invite secret (Base64URL).
+    pub secret: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+pub fn generate_secret_256() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|err| anyhow::anyhow!("cannot read OS randomness: {err}"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+pub fn generate_peer_id() -> Result<String> {
+    let mut bytes = [0u8; 12];
+    getrandom::fill(&mut bytes).map_err(|err| anyhow::anyhow!("cannot read OS randomness: {err}"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+pub fn hash_secret(secret: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(secret.as_bytes());
+    hasher.finalize().into()
+}
+
+pub fn sha256_base64url(data: &[u8]) -> String {
+    let digest: [u8; 32] = Sha256::digest(data).into();
+    URL_SAFE_NO_PAD.encode(digest)
+}
+
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    !a.is_empty() && a.len() == b.len() && a.iter().zip(b.iter()).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+
+pub fn is_allowed_peer_ip(ip: IpAddr) -> bool {
+    if cfg!(any(feature = "test-runtime", test)) && ip.is_loopback() {
+        return true;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            v4.is_private()
+                || v4.is_link_local()
+                // CGNAT / Tailscale-style shared address space 100.64.0.0/10
+                || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            // Unique local (fc00::/7) or link-local (fe80::/10)
+            (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+pub fn parse_allowed_peer_addr(raw: &str) -> Result<SocketAddr> {
+    let addr: SocketAddr = raw
+        .parse()
+        .with_context(|| format!("invalid remote peer address {raw:?}"))?;
+    anyhow::ensure!(addr.port() != 0, "remote peer port must be non-zero");
+    anyhow::ensure!(
+        is_allowed_peer_ip(addr.ip()),
+        "remote peer address {} is outside allowed private LAN ranges",
+        addr.ip()
+    );
+    Ok(addr)
+}
+
+pub fn encode_invite(payload: &InvitePayload) -> Result<String> {
+    validate_invite(payload)?;
+    let json = serde_json::to_vec(payload)?;
+    Ok(format!("{INVITE_URI_PREFIX}{}", URL_SAFE_NO_PAD.encode(json)))
+}
+
+pub fn decode_invite(raw: &str) -> Result<InvitePayload> {
+    let trimmed = raw.trim();
+    let encoded = trimmed
+        .strip_prefix(INVITE_URI_PREFIX)
+        .context("invite must start with flint://assist?v=1&p=")?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .context("invite payload is not valid base64url")?;
+    let payload: InvitePayload = serde_json::from_slice(&bytes).context("invite payload is not valid JSON")?;
+    validate_invite(&payload)?;
+    Ok(payload)
+}
+
+pub fn validate_invite(payload: &InvitePayload) -> Result<()> {
+    anyhow::ensure!(payload.v == 1, "unsupported invite version {}", payload.v);
+    anyhow::ensure!(
+        !payload.addrs.is_empty() && payload.addrs.len() <= MAX_INVITE_ADDRESSES,
+        "invite must contain between 1 and {MAX_INVITE_ADDRESSES} candidate addresses"
+    );
+    for raw in &payload.addrs {
+        parse_allowed_peer_addr(raw)?;
+    }
+    let fp_bytes = URL_SAFE_NO_PAD
+        .decode(&payload.fp)
+        .context("invite fingerprint is not valid base64url")?;
+    anyhow::ensure!(
+        fp_bytes.len() == 32,
+        "invite fingerprint must be a 32-byte SHA-256 digest"
+    );
+    let secret_bytes = URL_SAFE_NO_PAD
+        .decode(&payload.secret)
+        .context("invite secret is not valid base64url")?;
+    anyhow::ensure!(secret_bytes.len() >= 32, "invite secret must be at least 256 bits");
+    Ok(())
+}
+
+pub fn redact_invite(_raw: &str) -> &'static str {
+    "flint://assist?<redacted>"
+}
+
+pub fn default_capabilities() -> Vec<String> {
+    DEFAULT_CAPABILITIES.iter().map(|s| (*s).to_owned()).collect()
+}
+
+pub fn intersect_capabilities(a: &[String], b: &[String]) -> Vec<String> {
+    let mut result: Vec<String> = a
+        .iter()
+        .filter(|cap| b.iter().any(|other| other == *cap))
+        .cloned()
+        .collect();
+    result.sort();
+    result.dedup();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invite_roundtrip_and_lan_policy() -> Result<()> {
+        let payload = InvitePayload {
+            v: 1,
+            addrs: vec!["192.168.1.42:6321".into(), "10.0.0.8:6321".into()],
+            fp: sha256_base64url(b"test-spki"),
+            secret: generate_secret_256()?,
+            hint: Some("Kei".into()),
+        };
+        let uri = encode_invite(&payload)?;
+        assert!(uri.starts_with(INVITE_URI_PREFIX));
+        let decoded = decode_invite(&uri)?;
+        assert_eq!(decoded, payload);
+
+        // Reject public internet IP
+        let mut bad = payload.clone();
+        bad.addrs = vec!["8.8.8.8:6321".into()];
+        assert!(encode_invite(&bad).is_err());
+
+        // Reject > MAX_INVITE_ADDRESSES
+        let mut too_many = payload;
+        too_many.addrs = (1..=9).map(|i| format!("192.168.1.{i}:6321")).collect();
+        assert!(encode_invite(&too_many).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn constant_time_secret_hash_comparison() {
+        let h1 = hash_secret("secret-one");
+        let h2 = hash_secret("secret-one");
+        let h3 = hash_secret("secret-two");
+        assert!(constant_time_eq(&h1, &h2));
+        assert!(!constant_time_eq(&h1, &h3));
+        assert!(!constant_time_eq(&[], &[]));
+    }
+}

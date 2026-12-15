@@ -7,6 +7,7 @@
 mod apps;
 mod bridge;
 mod control;
+mod remote;
 mod workflows;
 
 use serde::Serialize;
@@ -16,8 +17,10 @@ pub use bridge::ExportResult;
 pub use control::{BackendStopped, Snapshot};
 use flint_contracts::config::Config;
 pub use flint_contracts::protocol::{
-    App, ExecuteRequest, ExecuteResponse, Execution, ExecutionStatus, ExecutionView, Failure, FailureCode,
-    GetAppInfoResponse, PingResponse, StartWorkflowRequest, StartWorkflowResponse, Workflow, WorkflowSummary,
+    App, CreateRemoteInviteResponse, ExecuteRequest, ExecuteResponse, Execution, ExecutionStatus, ExecutionView,
+    Failure, FailureCode, GetAppInfoResponse, InspectRemoteInviteResponse, ListPeersResponse, NodeInfo,
+    PeerSessionInfo, PeerState, PingResponse, RemoteActivityEntry, StartWorkflowRequest, StartWorkflowResponse,
+    Workflow, WorkflowSummary,
 };
 pub use flint_hosts::{ExportTarget, HostKind};
 pub type Result<T> = std::result::Result<T, Failure>;

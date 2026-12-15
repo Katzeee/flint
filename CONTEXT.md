@@ -138,5 +138,11 @@ A durable group of related executions with its own identifier, name, and descrip
 One submitted code run associated with a workflow and an instance, together with its recorded status, output, and error information. Submission requires a connected instance ready to execute; a lost connection can leave the host outcome unknown.
 
 **Wire protocol**:
-The versioned messages and length-prefixed framing exchanged between the backend, control clients, and Bridges.
+The versioned messages and length-prefixed framing exchanged between the backend, control clients, Bridges, and remote Peer backends.
 _Avoid_: Protobuf alone for the complete wire contract.
+
+**Node**:
+A workstation running a Flint backend. Each node provides a built-in system shell execution target (`shell`) alongside host discovery, window inspection/preview, focus, and attach. A backend's own machine is the `local` node; connected remote backends appear as peer nodes keyed by their session `peer_id`.
+
+**Peer session**:
+A temporary, memory-only LAN remote assistance session between two equal Flint backends over pinned TLS 1.3 on port 6321. The initiator issues a one-time invite carrying its ephemeral TLS SPKI fingerprint and secret; the helper verifies the fingerprint before pairing, authorizes once for the session, and proxies its own local node without reconfiguring local DCC Bridges. Sessions support pause/resume, credential-first revocation, idle/reconnect reclamation, and never survive a backend restart.

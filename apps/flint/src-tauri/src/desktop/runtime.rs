@@ -41,14 +41,30 @@ pub(crate) fn run(application: Application) -> anyhow::Result<()> {
         .setup(move |app| {
             bindings.mount_events(app);
             let open = MenuItem::with_id(app, "open", "Open flint", true, None::<&str>)?;
+            let pause_remote = MenuItem::with_id(app, "pause-remote", "Pause remote assistance", true, None::<&str>)?;
+            let end_remote = MenuItem::with_id(app, "end-remote", "End remote assistance", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit desktop", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &pause_remote, &end_remote, &quit])?;
             TrayIconBuilder::with_id("flint")
                 .icon(tauri::include_image!("icons/32x32.png"))
                 .tooltip("flint")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show(app),
+                    "pause-remote" => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = handle.state::<Application>();
+                            let _ = state.set_inbound_assist_paused(true).await;
+                        });
+                    }
+                    "end-remote" => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = handle.state::<Application>();
+                            let _ = state.leave_inbound_assist().await;
+                        });
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })

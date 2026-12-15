@@ -13,18 +13,20 @@ import {
   type CairnAppearance,
 } from "@cairn/ui";
 import { tauriDragRegion } from "@cairn/host-tauri";
-import { AppWindow, CircleAlert, Layers, Settings as SettingsGlyph } from "lucide-react";
+import { AppWindow, CircleAlert, Globe, Layers, Settings as SettingsGlyph } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Applications } from "./applications.js";
 import {
   activateTitleBar,
   onDesktopOpened,
+  readPeers,
   readSnapshot,
   startBackend,
   stopBackend,
   type App as Application,
 } from "./backend.js";
 import { navigate, useRoute } from "./navigation.js";
+import { Remote } from "./remote.js";
 import { messageOf, useResource } from "./resource.js";
 import { Settings } from "./settings.js";
 import { Workflows } from "./workflows.js";
@@ -91,6 +93,10 @@ export function App() {
     }
   };
   const ready = snapshot.data?.backend?.ready === true && !snapshot.error;
+  const peers = useResource(ready ? "peers" : null, readPeers, 2500);
+  const activeRemoteCount =
+    (peers.data?.inbound ? 1 : 0) + (peers.data?.outbound.filter((p) => p.state !== "ended").length ?? 0);
+  const inboundAssist = peers.data?.inbound ?? null;
   const connecting = !ready && (backendBusy !== null || (snapshot.loading && !snapshot.data));
   const unavailable = !ready && !connecting;
   const stoppedMessage = backendError
@@ -122,11 +128,28 @@ export function App() {
             <AppShell.NavItem active={route.page === "workflows"} href="#/workflows" icon={Layers}>
               Workflows
             </AppShell.NavItem>
+            <AppShell.NavItem
+              active={route.page === "remote"}
+              href="#/remote"
+              icon={Globe}
+              badge={activeRemoteCount > 0 ? activeRemoteCount : undefined}
+            >
+              Remote
+            </AppShell.NavItem>
           </AppShell.NavGroup>
           <AppShell.NavFooter>
-            <Status tone={ready ? "success" : connecting ? "warning" : "danger"}>
-              {ready ? "Backend running" : connecting ? "Connecting…" : "Backend not running"}
-            </Status>
+            <Flex direction="column" gap="2">
+              {inboundAssist ? (
+                <Status tone={inboundAssist.state === "paused" ? "warning" : "info"}>
+                  {inboundAssist.state === "paused"
+                    ? `Assist paused (${inboundAssist.name || inboundAssist.peer_id})`
+                    : `Assisted by ${inboundAssist.name || inboundAssist.peer_id}`}
+                </Status>
+              ) : null}
+              <Status tone={ready ? "success" : connecting ? "warning" : "danger"}>
+                {ready ? "Backend running" : connecting ? "Connecting…" : "Backend not running"}
+              </Status>
+            </Flex>
           </AppShell.NavFooter>
           <AppShell.NavGroup placement="end">
             <AppShell.NavItem
@@ -139,10 +162,16 @@ export function App() {
           </AppShell.NavGroup>
         </AppShell.Navigation>
         <AppShell.Main>
-          {unavailable && (route.page === "apps" || route.page === "workflows") ? (
+          {unavailable && (route.page === "apps" || route.page === "workflows" || route.page === "remote") ? (
             <Page.Root>
               <PageBar.Root>
-                <PageBar.Title>{route.page === "apps" ? "Applications" : "Workflows"}</PageBar.Title>
+                <PageBar.Title>
+                  {route.page === "apps"
+                    ? "Applications"
+                    : route.page === "workflows"
+                      ? "Workflows"
+                      : "Remote Assistance"}
+                </PageBar.Title>
               </PageBar.Root>
               <Page.Content>
                 <EmptyState role="alert">
@@ -175,6 +204,9 @@ export function App() {
           ) : null}
           {!unavailable && route.page === "workflows" ? (
             <Workflows selectedId={route.id} executionId={route.execution} apps={apps} />
+          ) : null}
+          {!unavailable && route.page === "remote" ? (
+            <Remote peers={peers.data ?? null} loading={peers.loading} refresh={peers.reload} />
           ) : null}
           {route.page === "settings" ? (
             <Settings

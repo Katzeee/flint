@@ -1,0 +1,121 @@
+syntax = "proto3";
+package flint_protocol.v1;
+import "flint_protocol/v1/common.proto";
+import "flint_protocol/v1/control.proto";
+
+// Peer-to-peer remote assistance wire messages exchanged strictly over pinned TLS 1.3 on port 6321.
+// Plaintext connections on port 6321 reject every Peer* payload.
+
+// Non-consuming compatibility and identity check before user approval on the helper side.
+message PeerPreflightRequest {
+  string invite_secret = 1;
+  uint32 peer_protocol_version = 2;
+  string flint_version = 3;
+  repeated string supported_capabilities = 4;
+}
+message PeerPreflightResponse {
+  string peer_id = 1;
+  string initiator_name = 2;
+  string initiator_flint_version = 3;
+  string expires_at = 4;
+  repeated string requested_capabilities = 5;
+  uint32 peer_protocol_version = 6;
+}
+
+// Atomically consumes the one-time invite on the initiator and issues an in-memory credential.
+message PeerPairRequest {
+  string invite_secret = 1;
+  string peer_id = 2;
+  uint32 peer_protocol_version = 3;
+  string helper_node_name = 4;
+  repeated string accepted_capabilities = 5;
+}
+message PeerPairResponse {
+  string peer_id = 1;
+  string peer_credential = 2;
+  repeated string negotiated_capabilities = 3;
+}
+
+// Establishes (or resumes within the 2m offline window) the persistent multiplexed Peer channel.
+message PeerConnectRequest {
+  string peer_id = 1;
+  string peer_credential = 2;
+  bool paused = 3;
+  uint64 pause_revision = 4;
+  string helper_node_name = 5;
+}
+// Sent by the initiator before dispatching any business RPC frames on the connection.
+message PeerConnected {
+  uint64 heartbeat_interval_ms = 1;
+  uint64 idle_timeout_ms = 2;
+  uint64 reconnect_window_ms = 3;
+}
+
+// Bidirectional keepalive; the helper carries its latest local pause state and revision.
+message PeerHeartbeat {
+  bool paused = 1;
+  uint64 pause_revision = 2;
+}
+message PeerHeartbeatAck {}
+
+// Sent by the helper immediately after updating its local pause flag.
+message PeerStateUpdate {
+  bool paused = 1;
+  uint64 pause_revision = 2;
+}
+
+// Best-effort termination notice sent before closing the Peer TCP stream.
+message PeerGoodbye {
+  string reason = 1;
+}
+
+// Forwarded Node operations (initiator -> helper, multiplexed by Envelope.request_id).
+// The helper enforces negotiated capability intersection, active non-paused Connected state,
+// and exposes strictly its own Local Node (never transitively forwarding other peers).
+message PeerListAppsRequest {
+  optional string host = 1;
+}
+message PeerListAppsResponse {
+  repeated App apps = 1;
+}
+
+message PeerGetAppInfoRequest {
+  uint32 pid = 1;
+  bool preview = 2;
+}
+message PeerGetAppInfoResponse {
+  GetAppInfoResponse info = 1;
+}
+
+message PeerFocusAppRequest {
+  uint32 pid = 1;
+}
+message PeerFocusAppResponse {}
+
+message PeerAttachRequest {
+  uint32 pid = 1;
+  optional string host_kind = 2;
+  optional string name = 3;
+}
+message PeerAttachResponse {
+  App app = 1;
+}
+
+// Initiator -> helper execution request; the helper streams 0..N ExecutionOutputUpdate
+// followed by 1 PeerExecuteResponse echoing Envelope.request_id.
+message PeerExecuteRequest {
+  string instance_id = 1;
+  string code = 2;
+  optional string filename = 3;
+}
+message PeerExecuteResponse {
+  ExecutionStatus status = 1;
+  optional string traceback = 2;
+  Failure error = 3;
+  // Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
+}
+
+// Planned future Peer messages (Envelope payload field numbers 80..99):
+// PeerOpenStreamRequest / PeerOpenStreamResponse for on-demand binary data streams
+// (e.g., A <-> B file transfer), authenticated over pinned TLS + peer_credential using a
+// short-lived one-time control-plane slot bound to (peer_id, conn_gen, direction, purpose).

@@ -43,6 +43,51 @@ impl ExecutionStatus {
         }
     }
 }
+/// Lifecycle states of a peer-to-peer remote assistance session.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum PeerState {
+    Pending = 0,
+    Connecting = 1,
+    Connected = 2,
+    Paused = 3,
+    Offline = 4,
+    Closing = 5,
+    Ended = 6,
+}
+impl PeerState {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Pending => "PEER_STATE_PENDING",
+            Self::Connecting => "PEER_STATE_CONNECTING",
+            Self::Connected => "PEER_STATE_CONNECTED",
+            Self::Paused => "PEER_STATE_PAUSED",
+            Self::Offline => "PEER_STATE_OFFLINE",
+            Self::Closing => "PEER_STATE_CLOSING",
+            Self::Ended => "PEER_STATE_ENDED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PEER_STATE_PENDING" => Some(Self::Pending),
+            "PEER_STATE_CONNECTING" => Some(Self::Connecting),
+            "PEER_STATE_CONNECTED" => Some(Self::Connected),
+            "PEER_STATE_PAUSED" => Some(Self::Paused),
+            "PEER_STATE_OFFLINE" => Some(Self::Offline),
+            "PEER_STATE_CLOSING" => Some(Self::Closing),
+            "PEER_STATE_ENDED" => Some(Self::Ended),
+            _ => None,
+        }
+    }
+}
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
@@ -123,17 +168,26 @@ pub struct App {
     /// A host kind, or the identifier an independently loaded Bridge registered.
     #[prost(string, tag = "2")]
     pub host: ::prost::alloc::string::String,
-    /// Only meaningful on the backend's machine when local is true.
+    /// Only meaningful on the owning node.
     #[prost(uint32, tag = "3")]
     pub pid: u32,
     #[prost(bool, tag = "4")]
     pub local: bool,
-    /// Present while a Bridge is registered.
+    /// Present while a Bridge (or the built-in Node shell) is registered.
     #[prost(message, optional, tag = "5")]
     pub registration: ::core::option::Option<Registration>,
-    /// Present when discovery recognizes the process on the backend's machine.
+    /// Present when discovery recognizes the process on its node.
     #[prost(message, optional, tag = "6")]
     pub candidate: ::core::option::Option<Candidate>,
+    /// Owning node: "local" for this machine's Node, <peer_id> for a remote Peer Node,
+    /// or empty for a legacy directly-connected remote Bridge.
+    #[prost(string, tag = "7")]
+    #[serde(default)]
+    pub node_id: ::prost::alloc::string::String,
+    /// Human-readable name of the owning node.
+    #[prost(string, tag = "8")]
+    #[serde(default)]
+    pub node_name: ::prost::alloc::string::String,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -141,6 +195,8 @@ pub struct App {
 pub struct ListAppsRequest {
     #[prost(string, optional, tag = "1")]
     pub host: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "2")]
+    pub node_id: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// Registered applications come first.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -161,12 +217,15 @@ pub struct WindowInfo {
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
-#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetAppInfoRequest {
     #[prost(uint32, tag = "1")]
     pub pid: u32,
     #[prost(bool, tag = "2")]
     pub preview: bool,
+    /// Defaults to "local" when omitted.
+    #[prost(string, optional, tag = "3")]
+    pub node_id: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// Inspection never changes window state.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -201,10 +260,13 @@ pub mod get_app_info_response {
 /// Windows lets the backend take focus only when the foreground process allows it before the request.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
-#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct FocusAppRequest {
     #[prost(uint32, tag = "1")]
     pub pid: u32,
+    /// Defaults to "local" when omitted.
+    #[prost(string, optional, tag = "2")]
+    pub node_id: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -222,6 +284,9 @@ pub struct AttachRequest {
     /// Defaults to the host kind.
     #[prost(string, optional, tag = "3")]
     pub name: ::core::option::Option<::prost::alloc::string::String>,
+    /// Defaults to "local" when omitted.
+    #[prost(string, optional, tag = "4")]
+    pub node_id: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// Sent once the injected Bridge registers.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -327,6 +392,12 @@ pub struct ExecuteRequest {
     /// False waits for the terminal result. True returns RUNNING after submission.
     #[prost(bool, tag = "6")]
     pub detach: bool,
+    /// Optional wait timeout in milliseconds; must be > 0 and mutually exclusive with detach.
+    #[prost(uint64, optional, tag = "7")]
+    pub timeout_ms: ::core::option::Option<u64>,
+    /// Optional node disambiguator when the same instance is reachable via multiple routes.
+    #[prost(string, optional, tag = "8")]
+    pub node_id: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -344,6 +415,12 @@ pub struct ExecuteResponse {
     #[prost(message, optional, tag = "4")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: ::core::option::Option<Failure>,
+    /// True when timeout_ms elapsed while the execution remained RUNNING on the host.
+    ///
+    /// Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
+    #[prost(bool, tag = "5")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
 }
 /// Timestamps preserve the workflow's ISO 8601 text representation.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -374,6 +451,7 @@ pub struct Execution {
     pub error: ::core::option::Option<Failure>,
     #[prost(string, optional, tag = "11")]
     pub updated_at: ::core::option::Option<::prost::alloc::string::String>,
+    /// Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
     #[prost(string, optional, tag = "12")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: ::core::option::Option<::prost::alloc::string::String>,
@@ -395,6 +473,246 @@ pub struct GetExecutionRequest {
 pub struct GetExecutionResponse {
     #[prost(message, optional, tag = "1")]
     pub execution: ::core::option::Option<Execution>,
+}
+/// Node and Peer remote assistance local control messages (loopback control endpoint only).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct NodeInfo {
+    #[prost(string, tag = "1")]
+    pub node_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(bool, tag = "3")]
+    pub local: bool,
+    #[prost(string, tag = "4")]
+    pub role: ::prost::alloc::string::String,
+    #[prost(enumeration = "PeerState", tag = "5")]
+    #[cfg_attr(feature = "typescript", specta(type = PeerState))]
+    #[serde(with = "serde_with::As::<serde_with::TryFromInto<PeerState>>")]
+    pub state: i32,
+    #[prost(string, repeated, tag = "6")]
+    pub capabilities: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "7")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connected_at: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "8")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct ListNodesRequest {}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListNodesResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub nodes: ::prost::alloc::vec::Vec<NodeInfo>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerSessionInfo {
+    #[prost(string, tag = "1")]
+    pub peer_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub role: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(enumeration = "PeerState", tag = "4")]
+    #[cfg_attr(feature = "typescript", specta(type = PeerState))]
+    #[serde(with = "serde_with::As::<serde_with::TryFromInto<PeerState>>")]
+    pub state: i32,
+    #[prost(string, repeated, tag = "5")]
+    pub capabilities: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, tag = "6")]
+    pub created_at: ::prost::alloc::string::String,
+    #[prost(string, optional, tag = "7")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "8")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connected_at: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "9")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "10")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_reason: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "11")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_address: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CreateRemoteInviteRequest {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(uint64, optional, tag = "2")]
+    pub ttl_ms: ::core::option::Option<u64>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CreateRemoteInviteResponse {
+    #[prost(string, tag = "1")]
+    pub peer_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub invite: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub expires_at: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "4")]
+    pub addresses: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, tag = "5")]
+    pub fingerprint: ::prost::alloc::string::String,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct WaitForPeerRequest {
+    #[prost(string, tag = "1")]
+    pub peer_id: ::prost::alloc::string::String,
+    #[prost(uint64, optional, tag = "2")]
+    pub timeout_ms: ::core::option::Option<u64>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct WaitForPeerResponse {
+    #[prost(message, optional, tag = "1")]
+    pub peer: ::core::option::Option<PeerSessionInfo>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct ListPeersRequest {}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListPeersResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub outbound: ::prost::alloc::vec::Vec<PeerSessionInfo>,
+    #[prost(message, optional, tag = "2")]
+    pub inbound: ::core::option::Option<PeerSessionInfo>,
+    #[prost(message, repeated, tag = "3")]
+    pub recent_ended: ::prost::alloc::vec::Vec<PeerSessionInfo>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RevokePeerRequest {
+    #[prost(string, tag = "1")]
+    pub peer_id: ::prost::alloc::string::String,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RevokePeerResponse {
+    #[prost(message, optional, tag = "1")]
+    pub peer: ::core::option::Option<PeerSessionInfo>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct InspectRemoteInviteRequest {
+    #[prost(string, tag = "1")]
+    pub invite: ::prost::alloc::string::String,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct InspectRemoteInviteResponse {
+    #[prost(string, tag = "1")]
+    pub peer_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub initiator_name: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub initiator_flint_version: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub expires_at: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "5")]
+    pub capabilities: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, tag = "6")]
+    pub selected_address: ::prost::alloc::string::String,
+    #[prost(string, tag = "7")]
+    pub fingerprint: ::prost::alloc::string::String,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct JoinRemoteSessionRequest {
+    #[prost(string, tag = "1")]
+    pub invite: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub node_name: ::prost::alloc::string::String,
+    #[prost(string, optional, tag = "3")]
+    pub expected_peer_id: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, repeated, tag = "4")]
+    pub accepted_capabilities: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct JoinRemoteSessionResponse {
+    #[prost(message, optional, tag = "1")]
+    pub session: ::core::option::Option<PeerSessionInfo>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct SetInboundAssistPausedRequest {
+    #[prost(bool, tag = "1")]
+    pub paused: bool,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SetInboundAssistPausedResponse {
+    #[prost(message, optional, tag = "1")]
+    pub session: ::core::option::Option<PeerSessionInfo>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct LeaveInboundAssistRequest {}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct LeaveInboundAssistResponse {
+    #[prost(message, optional, tag = "1")]
+    pub session: ::core::option::Option<PeerSessionInfo>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RemoteActivityEntry {
+    #[prost(string, tag = "1")]
+    pub timestamp: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub action: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub target: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub outcome: ::prost::alloc::string::String,
+    #[prost(string, tag = "5")]
+    pub summary: ::prost::alloc::string::String,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct GetInboundActivityRequest {
+    #[prost(uint32, tag = "1")]
+    pub limit: u32,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetInboundActivityResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub entries: ::prost::alloc::vec::Vec<RemoteActivityEntry>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -504,6 +822,217 @@ pub struct HostExecuteResponse {
     #[prost(message, optional, tag = "3")]
     pub error: ::core::option::Option<Failure>,
 }
+/// Non-consuming compatibility and identity check before user approval on the helper side.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerPreflightRequest {
+    #[prost(string, tag = "1")]
+    pub invite_secret: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "2")]
+    pub peer_protocol_version: u32,
+    #[prost(string, tag = "3")]
+    pub flint_version: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "4")]
+    pub supported_capabilities: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerPreflightResponse {
+    #[prost(string, tag = "1")]
+    pub peer_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub initiator_name: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub initiator_flint_version: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub expires_at: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "5")]
+    pub requested_capabilities: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(uint32, tag = "6")]
+    pub peer_protocol_version: u32,
+}
+/// Atomically consumes the one-time invite on the initiator and issues an in-memory credential.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerPairRequest {
+    #[prost(string, tag = "1")]
+    pub invite_secret: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub peer_id: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "3")]
+    pub peer_protocol_version: u32,
+    #[prost(string, tag = "4")]
+    pub helper_node_name: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "5")]
+    pub accepted_capabilities: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerPairResponse {
+    #[prost(string, tag = "1")]
+    pub peer_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub peer_credential: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "3")]
+    pub negotiated_capabilities: ::prost::alloc::vec::Vec<
+        ::prost::alloc::string::String,
+    >,
+}
+/// Establishes (or resumes within the 2m offline window) the persistent multiplexed Peer channel.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerConnectRequest {
+    #[prost(string, tag = "1")]
+    pub peer_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub peer_credential: ::prost::alloc::string::String,
+    #[prost(bool, tag = "3")]
+    pub paused: bool,
+    #[prost(uint64, tag = "4")]
+    pub pause_revision: u64,
+    #[prost(string, tag = "5")]
+    pub helper_node_name: ::prost::alloc::string::String,
+}
+/// Sent by the initiator before dispatching any business RPC frames on the connection.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct PeerConnected {
+    #[prost(uint64, tag = "1")]
+    pub heartbeat_interval_ms: u64,
+    #[prost(uint64, tag = "2")]
+    pub idle_timeout_ms: u64,
+    #[prost(uint64, tag = "3")]
+    pub reconnect_window_ms: u64,
+}
+/// Bidirectional keepalive; the helper carries its latest local pause state and revision.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct PeerHeartbeat {
+    #[prost(bool, tag = "1")]
+    pub paused: bool,
+    #[prost(uint64, tag = "2")]
+    pub pause_revision: u64,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct PeerHeartbeatAck {}
+/// Sent by the helper immediately after updating its local pause flag.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct PeerStateUpdate {
+    #[prost(bool, tag = "1")]
+    pub paused: bool,
+    #[prost(uint64, tag = "2")]
+    pub pause_revision: u64,
+}
+/// Best-effort termination notice sent before closing the Peer TCP stream.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerGoodbye {
+    #[prost(string, tag = "1")]
+    pub reason: ::prost::alloc::string::String,
+}
+/// Forwarded Node operations (initiator -> helper, multiplexed by Envelope.request_id).
+/// The helper enforces negotiated capability intersection, active non-paused Connected state,
+/// and exposes strictly its own Local Node (never transitively forwarding other peers).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerListAppsRequest {
+    #[prost(string, optional, tag = "1")]
+    pub host: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerListAppsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub apps: ::prost::alloc::vec::Vec<App>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct PeerGetAppInfoRequest {
+    #[prost(uint32, tag = "1")]
+    pub pid: u32,
+    #[prost(bool, tag = "2")]
+    pub preview: bool,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerGetAppInfoResponse {
+    #[prost(message, optional, tag = "1")]
+    pub info: ::core::option::Option<GetAppInfoResponse>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct PeerFocusAppRequest {
+    #[prost(uint32, tag = "1")]
+    pub pid: u32,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct PeerFocusAppResponse {}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerAttachRequest {
+    #[prost(uint32, tag = "1")]
+    pub pid: u32,
+    #[prost(string, optional, tag = "2")]
+    pub host_kind: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "3")]
+    pub name: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerAttachResponse {
+    #[prost(message, optional, tag = "1")]
+    pub app: ::core::option::Option<App>,
+}
+/// Initiator -> helper execution request; the helper streams 0..N ExecutionOutputUpdate
+/// followed by 1 PeerExecuteResponse echoing Envelope.request_id.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerExecuteRequest {
+    #[prost(string, tag = "1")]
+    pub instance_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub code: ::prost::alloc::string::String,
+    #[prost(string, optional, tag = "3")]
+    pub filename: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerExecuteResponse {
+    #[prost(enumeration = "ExecutionStatus", tag = "1")]
+    #[cfg_attr(feature = "typescript", specta(type = ExecutionStatus))]
+    #[serde(with = "serde_with::As::<serde_with::TryFromInto<ExecutionStatus>>")]
+    pub status: i32,
+    #[prost(string, optional, tag = "2")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traceback: ::core::option::Option<::prost::alloc::string::String>,
+    /// Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
+    #[prost(message, optional, tag = "3")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: ::core::option::Option<Failure>,
+}
 /// Each frame carries one envelope. Responses and output updates echo request_id.
 /// Any request may be answered with a Failure payload instead of its response.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -516,7 +1045,7 @@ pub struct Envelope {
     pub request_id: ::prost::alloc::string::String,
     #[prost(
         oneof = "envelope::Payload",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75"
     )]
     pub payload: ::core::option::Option<envelope::Payload>,
 }
@@ -592,5 +1121,87 @@ pub mod envelope {
         ExecutionOutputUpdate(super::ExecutionOutputUpdate),
         #[prost(message, tag = "35")]
         HostExecuteResponse(super::HostExecuteResponse),
+        /// Local Node & Peer remote control RPCs (loopback control endpoint only).
+        #[prost(message, tag = "36")]
+        ListNodesRequest(super::ListNodesRequest),
+        #[prost(message, tag = "37")]
+        ListNodesResponse(super::ListNodesResponse),
+        #[prost(message, tag = "38")]
+        CreateRemoteInviteRequest(super::CreateRemoteInviteRequest),
+        #[prost(message, tag = "39")]
+        CreateRemoteInviteResponse(super::CreateRemoteInviteResponse),
+        #[prost(message, tag = "40")]
+        WaitForPeerRequest(super::WaitForPeerRequest),
+        #[prost(message, tag = "41")]
+        WaitForPeerResponse(super::WaitForPeerResponse),
+        #[prost(message, tag = "42")]
+        ListPeersRequest(super::ListPeersRequest),
+        #[prost(message, tag = "43")]
+        ListPeersResponse(super::ListPeersResponse),
+        #[prost(message, tag = "44")]
+        RevokePeerRequest(super::RevokePeerRequest),
+        #[prost(message, tag = "45")]
+        RevokePeerResponse(super::RevokePeerResponse),
+        #[prost(message, tag = "46")]
+        InspectRemoteInviteRequest(super::InspectRemoteInviteRequest),
+        #[prost(message, tag = "47")]
+        InspectRemoteInviteResponse(super::InspectRemoteInviteResponse),
+        #[prost(message, tag = "48")]
+        JoinRemoteSessionRequest(super::JoinRemoteSessionRequest),
+        #[prost(message, tag = "49")]
+        JoinRemoteSessionResponse(super::JoinRemoteSessionResponse),
+        #[prost(message, tag = "50")]
+        SetInboundAssistPausedRequest(super::SetInboundAssistPausedRequest),
+        #[prost(message, tag = "51")]
+        SetInboundAssistPausedResponse(super::SetInboundAssistPausedResponse),
+        #[prost(message, tag = "52")]
+        LeaveInboundAssistRequest(super::LeaveInboundAssistRequest),
+        #[prost(message, tag = "53")]
+        LeaveInboundAssistResponse(super::LeaveInboundAssistResponse),
+        #[prost(message, tag = "54")]
+        GetInboundActivityRequest(super::GetInboundActivityRequest),
+        #[prost(message, tag = "55")]
+        GetInboundActivityResponse(super::GetInboundActivityResponse),
+        /// Peer-to-peer wire messages (pinned TLS 1.3 on port 6321 only).
+        #[prost(message, tag = "56")]
+        PeerPreflightRequest(super::PeerPreflightRequest),
+        #[prost(message, tag = "57")]
+        PeerPreflightResponse(super::PeerPreflightResponse),
+        #[prost(message, tag = "58")]
+        PeerPairRequest(super::PeerPairRequest),
+        #[prost(message, tag = "59")]
+        PeerPairResponse(super::PeerPairResponse),
+        #[prost(message, tag = "60")]
+        PeerConnectRequest(super::PeerConnectRequest),
+        #[prost(message, tag = "61")]
+        PeerConnected(super::PeerConnected),
+        #[prost(message, tag = "62")]
+        PeerHeartbeat(super::PeerHeartbeat),
+        #[prost(message, tag = "63")]
+        PeerHeartbeatAck(super::PeerHeartbeatAck),
+        #[prost(message, tag = "64")]
+        PeerStateUpdate(super::PeerStateUpdate),
+        #[prost(message, tag = "65")]
+        PeerGoodbye(super::PeerGoodbye),
+        #[prost(message, tag = "66")]
+        PeerListAppsRequest(super::PeerListAppsRequest),
+        #[prost(message, tag = "67")]
+        PeerListAppsResponse(super::PeerListAppsResponse),
+        #[prost(message, tag = "68")]
+        PeerGetAppInfoRequest(super::PeerGetAppInfoRequest),
+        #[prost(message, tag = "69")]
+        PeerGetAppInfoResponse(super::PeerGetAppInfoResponse),
+        #[prost(message, tag = "70")]
+        PeerFocusAppRequest(super::PeerFocusAppRequest),
+        #[prost(message, tag = "71")]
+        PeerFocusAppResponse(super::PeerFocusAppResponse),
+        #[prost(message, tag = "72")]
+        PeerAttachRequest(super::PeerAttachRequest),
+        #[prost(message, tag = "73")]
+        PeerAttachResponse(super::PeerAttachResponse),
+        #[prost(message, tag = "74")]
+        PeerExecuteRequest(super::PeerExecuteRequest),
+        #[prost(message, tag = "75")]
+        PeerExecuteResponse(super::PeerExecuteResponse),
     }
 }

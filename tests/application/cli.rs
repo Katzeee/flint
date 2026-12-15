@@ -64,12 +64,17 @@ fn concurrent_cli_calls_share_one_backend() -> Result<()> {
     );
     assert_eq!(app.call("status", &[], 0)?["pid"], responses[0]["pid"]);
     let apps = app.call("apps", &[], 0)?;
+    let list = apps["apps"].as_array().unwrap();
+    let shell = list
+        .iter()
+        .find(|entry| entry["host"] == "shell")
+        .expect("built-in shell app must be listed");
+    assert_eq!(shell["node_id"], "local");
+    assert!(shell["registration"]["execution_ready"] == true);
     assert!(
-        apps["apps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|app| app["registration"].is_null())
+        list.iter()
+            .filter(|entry| entry["host"] != "shell")
+            .all(|entry| entry["registration"].is_null())
     );
     Ok(())
 }

@@ -20,7 +20,7 @@ import {
   Text,
   TextArea,
 } from "@cairn/ui";
-import { AppWindow, Play, RefreshCw, SquareArrowOutUpRight, Zap } from "lucide-react";
+import { AppWindow, Play, RefreshCw, SquareArrowOutUpRight, Terminal, Zap } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { attachApp, focusApp, readWorkflows, type App, type AppInfo, type Snapshot } from "./backend.js";
 import { appPath, navigate, workflowPath, type Route } from "./navigation.js";
@@ -47,15 +47,26 @@ const connectionTone = {
 } as const;
 const remotePreviewReason = "Running on another machine";
 
+function remoteNodeIdOf(app: App | undefined): string | null {
+  if (!app?.node_id || app.node_id === "local") return null;
+  return app.node_id;
+}
+
+function supportsPreview(app: App | undefined): boolean {
+  if (!app || app.host === "shell") return false;
+  return app.local || Boolean(app.node_id);
+}
+
 function previewImage(info: AppInfo | null | undefined) {
   const png = info?.preview?.png;
   return png ? `data:image/png;base64,${png}` : undefined;
 }
 
 function useWindowPreview(app: App | undefined, revision = 0) {
+  const nodeId = remoteNodeIdOf(app);
   return useResource(
-    app?.local ? `preview:${app.host}:${app.pid}` : null,
-    (signal) => loadWindowPreview(app!.pid, signal),
+    supportsPreview(app) ? `preview:${nodeId ?? "local"}:${app!.host}:${app!.pid}` : null,
+    (signal) => loadWindowPreview(app!.pid, nodeId, signal),
     10000,
     revision,
   );
@@ -66,6 +77,8 @@ function ApplicationCard({ app, revision }: Readonly<{ app: App; revision: numbe
   const preview = useWindowPreview(app, revision);
   const title = preview.data?.window?.title || app.registration?.name || (hostNames[app.host] ?? app.host);
   const connection = connectionOf(app);
+  const isShell = app.host === "shell";
+  const remoteNodeName = !app.local && app.node_id ? app.node_name || app.node_id : null;
   return (
     <Card as="article">
       <Card.Media>
@@ -76,13 +89,15 @@ function ApplicationCard({ app, revision }: Readonly<{ app: App; revision: numbe
           fit="contain"
           fallback={
             <>
-              <Icon glyph={AppWindow} size="lg" />
+              <Icon glyph={isShell ? Terminal : AppWindow} size="lg" />
               <Text size="label" tone="muted">
-                {!app.local
-                  ? remotePreviewReason
-                  : preview.loading
-                    ? "Loading preview"
-                    : preview.data?.preview?.unavailable_reason || preview.error || "Window preview unavailable"}
+                {isShell
+                  ? app.registration?.runtime_version || "Built-in system shell"
+                  : !supportsPreview(app)
+                    ? remotePreviewReason
+                    : preview.loading
+                      ? "Loading preview"
+                      : preview.data?.preview?.unavailable_reason || preview.error || "Window preview unavailable"}
               </Text>
             </>
           }
@@ -90,9 +105,12 @@ function ApplicationCard({ app, revision }: Readonly<{ app: App; revision: numbe
       </Card.Media>
       <Flex direction="column" gap="4" minWidth="0">
         <Flex direction="column" gap="2">
-          <Heading as="h3" size="body-large" truncate title={title}>
-            <Card.Link href={href}>{title}</Card.Link>
-          </Heading>
+          <Flex align="center" justify="between" gap="2">
+            <Heading as="h3" size="body-large" truncate title={title}>
+              <Card.Link href={href}>{title}</Card.Link>
+            </Heading>
+            {remoteNodeName ? <Badge>{remoteNodeName}</Badge> : null}
+          </Flex>
           <Text size="label" tone="muted">
             {hostNames[app.host] ?? app.host} · PID {app.pid}
           </Text>
@@ -178,11 +196,12 @@ function ApplicationDetail({
   const connection = app ? connectionOf(app) : "not_connected";
   const connected = Boolean(registration);
   const attachable = !registration && Boolean(app?.candidate?.attachable);
+  const nodeId = remoteNodeIdOf(app);
   const focus = async () => {
     if (app === undefined) return;
     setActionError("");
     try {
-      await focusApp(app.pid);
+      await focusApp(app.pid, nodeId);
     } catch (error) {
       setActionError(messageOf(error));
     }
@@ -192,7 +211,7 @@ function ApplicationDetail({
     setActionError("");
     setAttaching(true);
     try {
-      onAttached(await attachApp(app.pid));
+      onAttached(await attachApp(app.pid, nodeId));
     } catch (error) {
       setActionError(messageOf(error));
     } finally {
@@ -212,7 +231,7 @@ function ApplicationDetail({
         <PageBar.Back label="Back to applications" onSelect={() => navigate("apps")} />
         <PageBar.Title>{app === undefined ? name : `${name} · PID ${app.pid}`}</PageBar.Title>
         {hostWindow?.title ? <PageBar.Subtitle>{hostWindow.title}</PageBar.Subtitle> : null}
-        {app?.local ? (
+        {supportsPreview(app) ? (
           <PageBar.Action
             icon={RefreshCw}
             label="Refresh preview"
@@ -260,13 +279,15 @@ function ApplicationDetail({
                   loading="eager"
                   fallback={
                     <>
-                      <Icon glyph={AppWindow} size="lg" />
+                      <Icon glyph={app.host === "shell" ? Terminal : AppWindow} size="lg" />
                       <Text size="label" tone="muted">
-                        {!app.local
-                          ? remotePreviewReason
-                          : preview.loading
-                            ? "Loading preview"
-                            : preview.data?.preview?.unavailable_reason || "Window preview unavailable"}
+                        {app.host === "shell"
+                          ? registration?.runtime_version || "Built-in system shell"
+                          : !supportsPreview(app)
+                            ? remotePreviewReason
+                            : preview.loading
+                              ? "Loading preview"
+                              : preview.data?.preview?.unavailable_reason || "Window preview unavailable"}
                       </Text>
                     </>
                   }
@@ -325,6 +346,11 @@ function ApplicationDetail({
                 <Flex direction="column" gap="6" pt="2">
                   <List.Section title="Details">
                     {connected ? <List.Item trailing={<Code>{app.instance_id}</Code>}>Instance ID</List.Item> : null}
+                    {app.node_id ? (
+                      <List.Item trailing={<Code>{app.node_id}</Code>}>
+                        {app.node_name ? `Node (${app.node_name})` : "Node"}
+                      </List.Item>
+                    ) : null}
                     <List.Item trailing={app.pid}>Process ID</List.Item>
                     {hostWindow?.title ? <List.Item description={hostWindow.title}>Window</List.Item> : null}
                     {executable ? <List.Item description={executable}>Executable</List.Item> : null}

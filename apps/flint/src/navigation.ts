@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 export type Route = Readonly<{
-  page: "apps" | "workflows" | "settings" | "legal";
+  page: "apps" | "workflows" | "remote" | "settings" | "legal";
   id?: string;
   execution?: string;
 }>;
@@ -15,7 +15,7 @@ function readRoute(): Route {
         id: segments[0] ? decodeURIComponent(segments[0]) : undefined,
         execution: segments[1] === "executions" && segments[2] ? decodeURIComponent(segments[2]) : undefined,
       };
-    if (page === "settings" || page === "legal") return { page };
+    if (page === "remote" || page === "settings" || page === "legal") return { page };
     return { page: "apps", id: segments[0] ? decodeURIComponent(segments[0]) : undefined };
   } catch {
     return { page: "apps" };

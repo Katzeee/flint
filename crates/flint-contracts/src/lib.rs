@@ -7,3 +7,5 @@ pub mod instance;
 pub mod lock;
 #[cfg(feature = "protocol")]
 pub mod protocol;
+#[cfg(feature = "protocol")]
+pub mod remote;

@@ -1,8 +1,19 @@
 use super::*;
-use flint_contracts::config::bridge_token;
+use flint_contracts::{config::bridge_token, remote::PEER_PREAUTH_TIMEOUT};
 use std::time::Instant;
 
+/// Classifies port 6321 connections before reading frames:
+/// - TLS 1.3 ClientHello (`[0x16, 0x03, _]`) -> Peer protocol (pinned TLS 1.3 only).
+/// - Plaintext length-prefixed Protobuf (`first byte 0x00..=0x06`) -> Legacy Bridge only;
+///   every Peer* payload is strictly rejected on plaintext connections.
 pub(super) async fn connection(backend: BackendHandle, socket: TcpStream) -> Result<()> {
+    let mut header = [0u8; 3];
+    let peeked = tokio::time::timeout(PEER_PREAUTH_TIMEOUT, socket.peek(&mut header))
+        .await
+        .context("timed out waiting for connection header")??;
+    if peeked >= 2 && header[0] == 0x16 && header[1] == 0x03 {
+        return peer::initiator::handle_tls_connection(backend, socket).await;
+    }
     let (wire, first) = first_message(socket, FIRST_MESSAGE_TIMEOUT).await?;
     dispatch(backend, wire, first).await
 }
@@ -11,6 +22,17 @@ async fn dispatch(backend: BackendHandle, wire: Wire, first: Envelope) -> Result
     match first.payload.unwrap() {
         Payload::RegisterInstance(req) => heartbeat_connection(backend, wire, first.request_id, req).await,
         Payload::RegisterExecutionChannel(req) => execution_connection(backend, wire, first.request_id, req).await,
+        Payload::PeerPreflightRequest(_)
+        | Payload::PeerPairRequest(_)
+        | Payload::PeerConnectRequest(_)
+        | Payload::PeerHeartbeat(_)
+        | Payload::PeerStateUpdate(_)
+        | Payload::PeerGoodbye(_)
+        | Payload::PeerListAppsRequest(_)
+        | Payload::PeerGetAppInfoRequest(_)
+        | Payload::PeerFocusAppRequest(_)
+        | Payload::PeerAttachRequest(_)
+        | Payload::PeerExecuteRequest(_) => reject(wire, first.request_id, "peer protocol requires TLS 1.3").await,
         _ => anyhow::bail!("expected a Bridge registration"),
     }
 }
@@ -55,7 +77,7 @@ async fn heartbeat_connection(
         return reject(wire, request_id, "the Bridge token does not match this backend").await;
     }
     let (session_id, cancel, superseded) = backend.0.state.lock().unwrap().register(req);
-    executions::fail_disconnected(&backend, superseded);
+    executions::fail_disconnected(superseded);
     let result: Result<()> = async {
         wire.send(envelope(request_id, Payload::SessionRegistered(SessionRegistered { session_id: session_id.clone() }))).await?;
         loop {
