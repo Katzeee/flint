@@ -3,7 +3,6 @@ import {
   Box,
   Button,
   Card,
-  Code,
   EmptyState,
   Flex,
   Grid,
@@ -15,11 +14,9 @@ import {
   PageBar,
   Spinner,
   Status,
-  Tabs,
   Text,
-  TextArea,
 } from "@cairn/ui";
-import { AppWindow, Play, RefreshCw, SquareArrowOutUpRight, Terminal, Zap } from "lucide-react";
+import { AppWindow, RefreshCw, SquareArrowOutUpRight, Terminal, Zap } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { attachApp, focusApp, readWorkflows, type App, type AppInfo, type Snapshot } from "./backend.js";
 import { appPath, navigate, workflowPath, type Route } from "./navigation.js";
@@ -29,8 +26,8 @@ import { loadWindowPreview } from "./window-preview.js";
 import { hostNames as generatedHostNames } from "./generated/bindings.js";
 
 const hostNames: Readonly<Record<string, string>> = generatedHostNames;
-// eslint-disable-next-line cairn/no-raw-visual-values -- Preview tile width is a Flint layout choice.
-const cardColumns = "repeat(auto-fill, min(100%, 280px))";
+// eslint-disable-next-line cairn/no-raw-visual-values -- Preview tile minimum width is a Flint layout choice.
+const cardColumns = "repeat(auto-fill, minmax(min(100%, 260px), 1fr))";
 
 type Connection = "ready" | "connecting" | "not_connected";
 
@@ -71,13 +68,38 @@ function useWindowPreview(app: App | undefined, revision = 0) {
   );
 }
 
-function ApplicationCard({ app, revision }: Readonly<{ app: App; revision: number }>) {
+function ApplicationCard({
+  app,
+  revision,
+  onAttached,
+  onAttachError,
+}: Readonly<{
+  app: App;
+  revision: number;
+  onAttached: (app: App) => void;
+  onAttachError: (message: string) => void;
+}>) {
   const path = appPath(app.instance_id);
   const preview = useWindowPreview(app, revision);
-  const title = preview.data?.window?.title || app.registration?.name || (hostNames[app.host] ?? app.host);
+  const [attaching, setAttaching] = useState(false);
+  const hostName = hostNames[app.host] ?? app.host;
+  const title = preview.data?.window?.title || app.registration?.name || hostName;
   const connection = connectionOf(app);
   const isShell = app.host === "shell";
   const remoteNodeName = !app.local && app.node_id ? app.node_name || app.node_id : null;
+  const attachable = !app.registration && Boolean(app.candidate?.attachable);
+  const nodeId = remoteNodeIdOf(app);
+  const attach = async () => {
+    onAttachError("");
+    setAttaching(true);
+    try {
+      onAttached(await attachApp(app.pid, nodeId));
+    } catch (error) {
+      onAttachError(messageOf(error));
+    } finally {
+      setAttaching(false);
+    }
+  };
   return (
     <Card as="article">
       <Card.Media>
@@ -96,7 +118,7 @@ function ApplicationCard({ app, revision }: Readonly<{ app: App; revision: numbe
                     ? remotePreviewReason
                     : preview.loading
                       ? "Loading preview"
-                      : preview.data?.preview?.unavailable_reason || preview.error || "Window preview unavailable"}
+                      : preview.data?.preview?.unavailable_reason || preview.error || "No preview"}
               </Text>
             </>
           }
@@ -106,25 +128,24 @@ function ApplicationCard({ app, revision }: Readonly<{ app: App; revision: numbe
         <Heading as="h3" size="body-large" truncate title={title}>
           <Card.Link href={`#/${path}`}>{title}</Card.Link>
         </Heading>
-        <Flex align="center" justify="between" gap="2">
-          <Text size="label" tone="muted" truncate>
-            {hostNames[app.host] ?? app.host} · PID {app.pid}
-          </Text>
+        <Flex align="center" justify="between" gap="2" minWidth="0">
+          <Status
+            tone={connectionTone[connection]}
+            title={{ ready: "Ready", connecting: "Connecting", not_connected: "Not connected" }[connection]}
+          >
+            {connection === "connecting" ? `Connecting · ${hostName}` : `${hostName} · PID ${app.pid}`}
+          </Status>
           {remoteNodeName ? (
-            <Flex minWidth="0" maxWidth="50%">
+            <Flex minWidth="0" maxWidth="45%">
               <Badge size="sm" title={remoteNodeName}>
                 {remoteNodeName}
               </Badge>
             </Flex>
+          ) : attachable ? (
+            <Button size="sm" variant="secondary" loading={attaching} onClick={() => void attach()}>
+              Attach
+            </Button>
           ) : null}
-        </Flex>
-        <Flex align="center" justify="between" gap="2">
-          <Status tone={connectionTone[connection]}>
-            {{ ready: "Ready", connecting: "Connecting", not_connected: "Not connected" }[connection]}
-          </Status>
-          <Button size="sm" variant="ghost" onClick={() => navigate(path)}>
-            {app.registration ? "Details" : "Set up"}
-          </Button>
         </Flex>
       </Flex>
     </Card>
@@ -134,37 +155,24 @@ function ApplicationCard({ app, revision }: Readonly<{ app: App; revision: numbe
 function ApplicationGroup({
   title,
   count,
-  ready,
   loading,
-  emptyTitle,
-  description,
   children,
 }: Readonly<{
   title: string;
   count: number;
-  ready: boolean;
   loading: boolean;
-  emptyTitle: string;
-  description: string;
   children: ReactNode;
 }>) {
   return (
     <Flex as="section" direction="column" gap="3">
       <Flex align="center" gap="3">
         <Heading size="title-small">{title}</Heading>
-        {ready ? <Badge>{count}</Badge> : null}
+        <Badge>{count}</Badge>
         {loading ? <Spinner size="sm" aria-label={`Updating ${title.toLowerCase()}`} /> : null}
       </Flex>
-      {count > 0 ? (
-        <Grid columns={cardColumns} gap="4">
-          {children}
-        </Grid>
-      ) : (
-        <Flex direction="column" gap="1" role="status">
-          <Text>{ready ? emptyTitle : "Looking for applications…"}</Text>
-          <Text tone="muted">{description}</Text>
-        </Flex>
-      )}
+      <Grid columns={cardColumns} gap="4">
+        {children}
+      </Grid>
     </Flex>
   );
 }
@@ -225,7 +233,12 @@ function ApplicationDetail({
   const application = app ? (hostNames[app.host] ?? app.host) : "Application";
   const name = registration?.name || application;
   const executable = app?.candidate?.executable;
-  const [view, setView] = useState("overview");
+  const remoteNodeLabel = nodeId
+    ? app?.node_name && app.node_name !== nodeId
+      ? `${app.node_name} (${nodeId})`
+      : app?.node_name || nodeId
+    : null;
+  const hasDetails = connected || Boolean(remoteNodeLabel) || Boolean(executable);
   return (
     <Page.Root>
       <PageBar.Root>
@@ -254,11 +267,10 @@ function ApplicationDetail({
         {!loading && !app ? (
           <EmptyState>
             <EmptyState.Title>Application no longer available</EmptyState.Title>
-            <EmptyState.Description>The process may have exited.</EmptyState.Description>
           </EmptyState>
         ) : null}
         {app ? (
-          <Flex direction="column" gap="6">
+          <Flex direction="column" gap="6" minWidth="0">
             <Flex gap="5" wrap="wrap" align="start">
               {/* eslint-disable-next-line cairn/no-raw-visual-values -- Matches the application cards' preview width. */}
               <Box width="280px" maxWidth="100%" flexShrink="0">
@@ -279,7 +291,7 @@ function ApplicationDetail({
                             ? remotePreviewReason
                             : preview.loading
                               ? "Loading preview"
-                              : preview.data?.preview?.unavailable_reason || "Window preview unavailable"}
+                              : preview.data?.preview?.unavailable_reason || "No preview"}
                       </Text>
                     </>
                   }
@@ -302,136 +314,54 @@ function ApplicationDetail({
                   <Fact label="Application">{application}</Fact>
                   {registration ? (
                     <>
-                      <Fact label="Runtime">{registration.runtime_version}</Fact>
+                      <Fact label="Runtime">{registration.runtime_version || "—"}</Fact>
                       <Fact label="Bridge version">{registration.bridge_version}</Fact>
                     </>
                   ) : null}
                 </Grid>
-                {connected ? null : (
-                  <Flex direction="column" gap="3" align="start">
-                    <Text as="p" size="label" tone="muted" wrap="pretty">
-                      {attachable
-                        ? `Attach injects the Flint Bridge into ${application} so it connects without running any code inside it. You can also load the Bridge inside the application yourself.`
-                        : `Load the Flint Bridge inside ${application}. Once it connects, this application moves to Connected and can run code from Flint.`}
-                    </Text>
-                    {attachable ? (
-                      <Button onClick={() => void attach()} disabled={attaching}>
-                        {attaching ? <Spinner size="sm" /> : <Icon glyph={Zap} size="sm" />}
-                        {attaching ? "Attaching…" : "Attach Bridge"}
-                      </Button>
-                    ) : null}
+                {connected ? null : attachable ? (
+                  <Flex align="start">
+                    <Button onClick={() => void attach()} disabled={attaching}>
+                      {attaching ? <Spinner size="sm" /> : <Icon glyph={Zap} size="sm" />}
+                      {attaching ? "Attaching…" : "Attach Bridge"}
+                    </Button>
                   </Flex>
+                ) : (
+                  <Text as="p" size="label" tone="muted">
+                    Load the Bridge inside {application}.
+                  </Text>
                 )}
               </Flex>
             </Flex>
             <ErrorNotice error={preview.error} retry={preview.reload} />
             <ErrorNotice error={actionError} />
 
-            <Tabs.Root value={view} onValueChange={setView}>
-              <Tabs.List aria-label="Application views">
-                <Tabs.Trigger value="overview">Overview</Tabs.Trigger>
-                <Tabs.Trigger value="console">Console</Tabs.Trigger>
-                <Tabs.Trigger value="workflows">Workflows</Tabs.Trigger>
-              </Tabs.List>
+            {hasDetails ? (
+              <List.Section title="Details">
+                {connected ? <List.Item trailing={app.instance_id}>Instance ID</List.Item> : null}
+                {remoteNodeLabel ? <List.Item trailing={remoteNodeLabel}>Node</List.Item> : null}
+                {executable ? <List.Item description={executable}>Executable</List.Item> : null}
+              </List.Section>
+            ) : null}
 
-              <Tabs.Content value="overview">
-                <Flex direction="column" gap="6" pt="2">
-                  <List.Section title="Details">
-                    {connected ? <List.Item trailing={app.instance_id}>Instance ID</List.Item> : null}
-                    {app.node_id ? (
+            {connected && (records.length > 0 || related.error) ? (
+              <Flex direction="column" gap="3" minWidth="0">
+                {records.length > 0 ? (
+                  <List.Section title="Workflows">
+                    {records.map((record) => (
                       <List.Item
-                        trailing={
-                          <Flex as="span" direction="column" gap="1">
-                            {app.node_name ? <Text>{app.node_name}</Text> : null}
-                            <Text>{app.node_id}</Text>
-                          </Flex>
-                        }
+                        key={record.workflow_id}
+                        href={`#/${workflowPath(record.workflow_id)}`}
+                        description={workflowSummary(record)}
                       >
-                        Node
+                        {record.name || "Untitled workflow"}
                       </List.Item>
-                    ) : null}
-                    <List.Item trailing={app.pid}>Process ID</List.Item>
-                    {hostWindow?.title ? <List.Item description={hostWindow.title}>Window</List.Item> : null}
-                    {executable ? <List.Item description={executable}>Executable</List.Item> : null}
+                    ))}
                   </List.Section>
-                </Flex>
-              </Tabs.Content>
-
-              <Tabs.Content value="console">
-                {connected ? (
-                  <Flex direction="column" gap="4" pt="2">
-                    <TextArea
-                      aria-label="Code to run"
-                      monospaced
-                      placeholder={`# Runs inside ${application} on its main thread\n`}
-                      rows={10}
-                      spellCheck={false}
-                    />
-                    <Flex align="center" justify="between" gap="3" wrap="wrap">
-                      <Text size="label" tone="muted">
-                        Running code from the desktop is not available yet.
-                      </Text>
-                      <Button disabled>
-                        <Icon glyph={Play} size="sm" />
-                        Run
-                      </Button>
-                    </Flex>
-                    <Flex direction="column" gap="2">
-                      <Heading as="h2" size="label">
-                        Output
-                      </Heading>
-                      <Code aria-label="Output" block>
-                        {"Output from the last run appears here."}
-                      </Code>
-                    </Flex>
-                  </Flex>
-                ) : (
-                  <EmptyState>
-                    <EmptyState.Title>Connect the Bridge to run code</EmptyState.Title>
-                    <EmptyState.Description>
-                      The console runs code inside {application} once its Bridge connects.
-                    </EmptyState.Description>
-                  </EmptyState>
-                )}
-              </Tabs.Content>
-
-              <Tabs.Content value="workflows">
-                {connected ? (
-                  <Flex direction="column" gap="3" pt="2">
-                    {records.length > 0 ? (
-                      <List.Section>
-                        {records.map((record) => (
-                          <List.Item
-                            key={record.workflow_id}
-                            href={`#/${workflowPath(record.workflow_id)}`}
-                            description={workflowSummary(record)}
-                          >
-                            {record.name || "Untitled workflow"}
-                          </List.Item>
-                        ))}
-                      </List.Section>
-                    ) : !related.error ? (
-                      <EmptyState>
-                        <EmptyState.Title>
-                          {related.loading && !related.data ? "Loading workflows…" : "No workflows yet"}
-                        </EmptyState.Title>
-                        <EmptyState.Description>
-                          Workflows that run code in this application appear here.
-                        </EmptyState.Description>
-                      </EmptyState>
-                    ) : null}
-                    <ErrorNotice error={related.error} retry={related.reload} />
-                  </Flex>
-                ) : (
-                  <EmptyState>
-                    <EmptyState.Title>No workflows yet</EmptyState.Title>
-                    <EmptyState.Description>
-                      Workflows can use this application once its Bridge connects.
-                    </EmptyState.Description>
-                  </EmptyState>
-                )}
-              </Tabs.Content>
-            </Tabs.Root>
+                ) : null}
+                <ErrorNotice error={related.error} retry={related.reload} />
+              </Flex>
+            ) : null}
           </Flex>
         ) : null}
       </Page.Content>
@@ -453,6 +383,7 @@ export function Applications({
   onAttached: (app: App) => void;
 }>) {
   const [previewRevision, setPreviewRevision] = useState(0);
+  const [attachError, setAttachError] = useState("");
   const apps = snapshot?.apps ?? [];
   const connected = apps.filter((app) => app.registration);
   const available = apps.filter((app) => !app.registration);
@@ -479,40 +410,42 @@ export function Applications({
         <PageBar.Action icon={RefreshCw} label="Refresh applications" onSelect={reload} disabled={loading} />
       </PageBar.Root>
       <Page.Content>
+        <ErrorNotice error={attachError} />
         {pageEmpty ? (
           <EmptyState role="status">
             <EmptyState.Illustration>
               {firstLoad ? <Spinner size="sm" /> : <Icon glyph={AppWindow} size="lg" />}
             </EmptyState.Illustration>
             <EmptyState.Title>{firstLoad ? "Looking for applications…" : "No applications running"}</EmptyState.Title>
-            <EmptyState.Description>Open a supported application to get started.</EmptyState.Description>
           </EmptyState>
         ) : (
           <>
-            <ApplicationGroup
-              title="Connected"
-              count={connected.length}
-              ready={!firstLoad}
-              loading={loading}
-              emptyTitle="No connected applications"
-              description="Choose an application below to set up its Bridge."
-            >
-              {connected.map((app) => (
-                <ApplicationCard key={app.instance_id} app={app} revision={previewRevision} />
-              ))}
-            </ApplicationGroup>
-            <ApplicationGroup
-              title="Available to connect"
-              count={available.length}
-              ready={!firstLoad}
-              loading={loading}
-              emptyTitle="No other applications found"
-              description="Open another supported application and it will appear here."
-            >
-              {available.map((app) => (
-                <ApplicationCard key={app.instance_id} app={app} revision={previewRevision} />
-              ))}
-            </ApplicationGroup>
+            {connected.length > 0 ? (
+              <ApplicationGroup title="Connected" count={connected.length} loading={loading}>
+                {connected.map((app) => (
+                  <ApplicationCard
+                    key={app.instance_id}
+                    app={app}
+                    revision={previewRevision}
+                    onAttached={onAttached}
+                    onAttachError={setAttachError}
+                  />
+                ))}
+              </ApplicationGroup>
+            ) : null}
+            {available.length > 0 ? (
+              <ApplicationGroup title="Available" count={available.length} loading={loading}>
+                {available.map((app) => (
+                  <ApplicationCard
+                    key={app.instance_id}
+                    app={app}
+                    revision={previewRevision}
+                    onAttached={onAttached}
+                    onAttachError={setAttachError}
+                  />
+                ))}
+              </ApplicationGroup>
+            ) : null}
           </>
         )}
       </Page.Content>

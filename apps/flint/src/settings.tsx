@@ -58,12 +58,6 @@ export function Settings({
           >
             Theme
           </List.Item>
-          <List.Item
-            description="The desktop stays in the system tray. The backend runs independently."
-            trailing="Always"
-          >
-            Closing the window
-          </List.Item>
         </List.Section>
         <ErrorNotice error={preferenceError} />
 
@@ -71,7 +65,7 @@ export function Settings({
           <List.Item
             trailing={
               <Flex align="center" gap="3">
-                <Status tone={ready ? "success" : "neutral"}>{ready ? "Running" : "Not running"}</Status>
+                <Status tone={ready ? "success" : "neutral"}>{ready ? "Running" : "Stopped"}</Status>
                 {ready ? (
                   <Button
                     disabled={busy !== null}
@@ -102,10 +96,7 @@ export function Settings({
         <ErrorNotice error={error} />
         <ErrorNotice error={info.error} retry={info.reload} />
 
-        <List.Section
-          title="Remote Bridges"
-          description="On another machine, enter one of these addresses, the port, and the token in the Bridge's connection settings."
-        >
+        <List.Section title="Remote Bridges">
           {backend ? (
             backend.bridge_addresses.length > 0 ? (
               backend.bridge_addresses.map((network) => (
@@ -117,11 +108,10 @@ export function Settings({
               <List.Item trailing="None">Network addresses</List.Item>
             )
           ) : (
-            <List.Item trailing="Backend not running">Network addresses</List.Item>
+            <List.Item trailing="—">Network addresses</List.Item>
           )}
           <List.Item trailing={backend ? <Code>{backend.bridge_port}</Code> : "—"}>Port</List.Item>
           <List.Item
-            description="Bridges on this machine use it automatically."
             trailing={
               <Button disabled={!ready} size="sm" variant="secondary" onClick={() => void copyToken()}>
                 {copied ? "Copied" : "Copy"}
@@ -142,7 +132,7 @@ export function Settings({
         <AlertDialog.Content>
           <AlertDialog.Title>Stop backend?</AlertDialog.Title>
           <AlertDialog.Description>
-            Every Bridge disconnects, and any running execution is interrupted.
+            Connected Bridges will disconnect and running executions will be interrupted.
           </AlertDialog.Description>
           <AlertDialog.Actions>
             <AlertDialog.Cancel>

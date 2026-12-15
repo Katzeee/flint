@@ -109,7 +109,7 @@ test("desktop navigation preserves connection identity and asynchronous selectio
       const record = (id, name) => ({
         workflow_id: id,
         name,
-        description: "",
+        description: id === "second" ? "Unbroken_" + "segment_".repeat(30) : "",
         created_at: "2026-09-29T10:00:00Z",
         execs: [
           {
@@ -120,7 +120,7 @@ test("desktop navigation preserves connection identity and asynchronous selectio
             status: "succeeded",
             stdout: name,
             stderr: "",
-            error: null,
+            error: id === "second" ? { code: "failed", message: "Error_" + "path_".repeat(30) } : null,
             traceback: null,
             started_at: "2026-09-29T10:00:00Z",
             finished_at: "2026-09-29T10:00:01Z",
@@ -201,7 +201,8 @@ test("desktop navigation preserves connection identity and asynchronous selectio
       };
     });
     await page.goto(url);
-    await page.getByText("No connected applications", { exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Available", exact: true }).waitFor();
+    assert.equal(await page.getByRole("heading", { name: "Connected", exact: true }).count(), 0);
     await page.getByRole("article").getByRole("link").click();
     await page.getByText("C:/Maya/maya.exe", { exact: true }).waitFor();
 
@@ -335,6 +336,13 @@ test("desktop navigation preserves connection identity and asynchronous selectio
     await page.waitForFunction(() => typeof window.__finishFirst === "function");
     await page.getByRole("button", { name: /Material check/ }).click();
     await page.getByRole("heading", { name: "Material check", exact: true }).waitFor();
+    assert.ok(
+      await page.evaluate(() => {
+        const viewport = document.querySelector(".cairn-ListDetailDetail .cairn-ScrollRegionViewport");
+        return viewport !== null && viewport.scrollWidth <= viewport.clientWidth;
+      }),
+      "workflow detail pane must not overflow horizontally on long unbroken descriptions",
+    );
     await page.evaluate(() => {
       window.__finishFirst();
     });
@@ -342,6 +350,13 @@ test("desktop navigation preserves connection identity and asynchronous selectio
     assert.equal(new URL(page.url()).hash, "#/workflows/second/executions/0001");
     assert.equal(await page.getByLabel("Output", { exact: true }).textContent(), "Material check");
     assert.equal(await page.getByLabel("Code", { exact: true }).textContent(), "print('Material check')");
+    assert.ok(
+      await page.evaluate(() => {
+        const viewport = document.querySelector(".cairn-ListDetailDetail .cairn-ScrollRegionViewport");
+        return viewport !== null && viewport.scrollWidth <= viewport.clientWidth;
+      }),
+      "execution detail pane must not overflow horizontally on long unbroken errors",
+    );
 
     await page.setViewportSize({ width: 500, height: 750 });
     await page.getByRole("button", { name: "Back to workflow", exact: true }).click();
@@ -395,7 +410,7 @@ test("remote sessions distinguish failed reads from empty results and keep contr
     });
     await page.getByRole("button", { name: "Try again" }).click();
     await page.getByRole("alert").getByText("Could not read activity").waitFor();
-    assert.equal(await page.getByText("No activity recorded yet").count(), 0);
+    assert.equal(await page.getByText("No activity yet").count(), 0);
     const offline = page.getByText("Offline (reconnecting)", { exact: true });
     assert.ok(await offline.evaluate((label) => label.scrollWidth <= label.clientWidth));
     const end = page.getByRole("button", { name: "End session" });
@@ -484,9 +499,10 @@ test("backend controls recover from refusal and preserve pending work across nav
       await page.evaluate(() => window.__invokeCalls.filter((call) => call.command === "stop_backend").length),
       2,
     );
-    await page.getByText("Not running", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Start", exact: true }).click();
-    await page.getByText("Running", { exact: true }).waitFor();
+    const backendSection = page.getByRole("region", { name: "Backend" });
+    await backendSection.getByText("Stopped", { exact: true }).waitFor();
+    await backendSection.getByRole("button", { name: "Start", exact: true }).click();
+    await backendSection.getByText("Running", { exact: true }).waitFor();
     await page.evaluate(() => {
       window.__holdStop = true;
     });

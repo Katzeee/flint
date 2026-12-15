@@ -10,6 +10,8 @@ import {
   Page,
   PageBar,
   Status,
+  Text,
+  Tooltip,
   type CairnAppearance,
 } from "@cairn/ui";
 import { tauriDragRegion } from "@cairn/host-tauri";
@@ -93,15 +95,19 @@ export function App() {
     }
   };
   const ready = snapshot.data?.backend?.ready === true && !snapshot.error;
+  const bridgePort = ready ? snapshot.data?.backend?.bridge_port : undefined;
   const peers = useResource(ready ? "peers" : null, readPeers, 2500);
   const activeRemoteCount =
     (peers.data?.inbound ? 1 : 0) + (peers.data?.outbound.filter((p) => p.state !== "ended").length ?? 0);
   const inboundAssist = peers.data?.inbound ?? null;
+  const assistLabel = inboundAssist
+    ? inboundAssist.state === "paused"
+      ? `Assist paused (${inboundAssist.name || inboundAssist.peer_id})`
+      : `Assisted by ${inboundAssist.name || inboundAssist.peer_id}`
+    : undefined;
   const connecting = !ready && (backendBusy !== null || (snapshot.loading && !snapshot.data));
   const unavailable = !ready && !connecting;
-  const stoppedMessage = backendError
-    ? `Backend operation failed: ${backendError}`
-    : "Start it to see applications and workflows.";
+  const unavailableDetail = snapshot.error || (backendError ? `Backend operation failed: ${backendError}` : "");
   const apps = snapshot.data?.apps ?? [];
   const connectedCount = apps.filter((app) => app.registration).length;
   const showAttached = (attached: Application) =>
@@ -132,25 +138,18 @@ export function App() {
               active={route.page === "remote"}
               href="#/remote"
               icon={Globe}
+              trailing={
+                inboundAssist ? (
+                  <Tooltip content={assistLabel}>
+                    <Status tone={inboundAssist.state === "paused" ? "warning" : "info"} />
+                  </Tooltip>
+                ) : undefined
+              }
               badge={activeRemoteCount > 0 ? activeRemoteCount : undefined}
             >
               Remote
             </AppShell.NavItem>
           </AppShell.NavGroup>
-          <AppShell.NavFooter>
-            <Flex direction="column" gap="2">
-              {inboundAssist ? (
-                <Status tone={inboundAssist.state === "paused" ? "warning" : "info"}>
-                  {inboundAssist.state === "paused"
-                    ? `Assist paused (${inboundAssist.name || inboundAssist.peer_id})`
-                    : `Assisted by ${inboundAssist.name || inboundAssist.peer_id}`}
-                </Status>
-              ) : null}
-              <Status tone={ready ? "success" : connecting ? "warning" : "danger"}>
-                {ready ? "Backend running" : connecting ? "Connecting…" : "Backend not running"}
-              </Status>
-            </Flex>
-          </AppShell.NavFooter>
           <AppShell.NavGroup placement="end">
             <AppShell.NavItem
               active={route.page === "settings" || route.page === "legal"}
@@ -160,17 +159,29 @@ export function App() {
               Settings
             </AppShell.NavItem>
           </AppShell.NavGroup>
+          <AppShell.NavFooter>
+            <Flex align="center" justify="between" gap="2" minWidth="0">
+              <Status tone={ready ? "success" : connecting ? "warning" : "danger"}>
+                {ready ? "Running" : connecting ? "Connecting…" : "Stopped"}
+              </Status>
+              {bridgePort ? (
+                <Text size="caption" tone="subtle">
+                  :{bridgePort}
+                </Text>
+              ) : unavailable ? (
+                <Button size="sm" variant="ghost" onClick={() => void changeBackend("start")}>
+                  Start
+                </Button>
+              ) : null}
+            </Flex>
+          </AppShell.NavFooter>
         </AppShell.Navigation>
         <AppShell.Main key={route.page === "apps" ? `apps/${route.id ?? ""}` : route.page}>
           {unavailable && (route.page === "apps" || route.page === "workflows" || route.page === "remote") ? (
             <Page.Root>
               <PageBar.Root>
                 <PageBar.Title>
-                  {route.page === "apps"
-                    ? "Applications"
-                    : route.page === "workflows"
-                      ? "Workflows"
-                      : "Remote Assistance"}
+                  {route.page === "apps" ? "Applications" : route.page === "workflows" ? "Workflows" : "Remote"}
                 </PageBar.Title>
               </PageBar.Root>
               <Page.Content>
@@ -179,9 +190,9 @@ export function App() {
                     <Icon glyph={CircleAlert} size="lg" />
                   </EmptyState.Illustration>
                   <EmptyState.Title>
-                    {snapshot.error ? "Cannot reach the backend" : "The backend is not running"}
+                    {snapshot.error ? "Cannot reach the backend" : "Backend not running"}
                   </EmptyState.Title>
-                  <EmptyState.Description>{snapshot.error || stoppedMessage}</EmptyState.Description>
+                  {unavailableDetail ? <EmptyState.Description>{unavailableDetail}</EmptyState.Description> : null}
                   <EmptyState.Actions>
                     {snapshot.error ? (
                       <Button onClick={snapshot.reload}>Try again</Button>

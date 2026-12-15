@@ -214,7 +214,7 @@ export function Remote({
   return (
     <Page.Root width="reading">
       <PageBar.Root>
-        <PageBar.Title>Remote Assistance</PageBar.Title>
+        <PageBar.Title>Remote</PageBar.Title>
         <PageBar.Action icon={RefreshCw} label="Refresh remote sessions" onSelect={refresh} disabled={loading} />
       </PageBar.Root>
       <Page.Content>
@@ -223,14 +223,7 @@ export function Remote({
         {!peers && !error ? <Loading>Loading sessions…</Loading> : null}
         {peers ? (
           <>
-            <List.Section
-              title="Get assistance"
-              description={
-                inbound
-                  ? "Closing Flint leaves this session running until you end it or it times out after 30 minutes of inactivity."
-                  : "Paste a one-time LAN invite to verify who will have access. You can review the session before allowing it."
-              }
-            >
+            <List.Section title="Get assistance">
               {inbound ? (
                 <PeerRow session={inbound}>
                   <Button size="sm" variant="secondary" disabled={busy} onClick={() => void handleTogglePause()}>
@@ -247,10 +240,8 @@ export function Remote({
                   <Flex direction="column" gap="3">
                     <Field>
                       <FieldLabel>Invite URI</FieldLabel>
-                      <TextArea
-                        monospaced
+                      <TextField.Root
                         placeholder="flint://assist?v=1&p=..."
-                        rows={3}
                         disabled={busy}
                         value={joinInput}
                         onChange={(event) => setJoinInput(event.target.value)}
@@ -264,7 +255,7 @@ export function Remote({
                     >
                       <TextField.Root
                         aria-label="Node display name"
-                        placeholder="Optional node name (defaults to hostname)"
+                        placeholder="Display name (optional)"
                         disabled={busy}
                         value={helperName}
                         onChange={(event) => setHelperName(event.target.value)}
@@ -280,7 +271,7 @@ export function Remote({
             </List.Section>
 
             {inbound ? (
-              <List.Section title="Recent remote activity">
+              <List.Section title="Recent activity">
                 {activity.error ? (
                   <List.Content>
                     <ErrorNotice error={activity.error} retry={activity.reload} />
@@ -300,18 +291,11 @@ export function Remote({
                     {entry.action}
                   </List.Item>
                 ))}
-                {activity.data?.length === 0 && !activity.error ? (
-                  <List.Item description="Remote operations performed by the initiator appear here.">
-                    No activity recorded yet
-                  </List.Item>
-                ) : null}
+                {activity.data?.length === 0 && !activity.error ? <List.Item>No activity yet</List.Item> : null}
               </List.Section>
             ) : null}
 
-            <List.Section
-              title="Assist others"
-              description="Share a one-time invite with a colleague on your LAN. Once they approve access, open Applications to see what’s running on their machine."
-            >
+            <List.Section title="Assist others">
               {outbound.map((session) => (
                 <PeerRow key={session.peer_id} session={session}>
                   <Button
@@ -329,7 +313,7 @@ export function Remote({
                 <Flex direction={{ initial: "column", sm: "row" }} align={{ initial: "start", sm: "center" }} gap="3">
                   <TextField.Root
                     aria-label="Initiator display name"
-                    placeholder="Your display name (optional)"
+                    placeholder="Display name (optional)"
                     value={inviteName}
                     onChange={(event) => setInviteName(event.target.value)}
                   />
@@ -343,10 +327,8 @@ export function Remote({
             {createdInvite ? (
               <Callout.Root tone="info">
                 <Callout.Body>
-                  <Callout.Title>
-                    One-time invite created (expires {formatTime(createdInvite.expires_at)})
-                  </Callout.Title>
-                  <Flex direction="column" gap="2">
+                  <Callout.Title>Invite created (expires {formatTime(createdInvite.expires_at)})</Callout.Title>
+                  <Flex direction="column" gap="2" minWidth="0">
                     <Code block aria-label="One-time invite">
                       {createdInvite.invite}
                     </Code>
@@ -356,7 +338,7 @@ export function Remote({
                         {copiedInvite ? "Copied" : "Copy invite"}
                       </Button>
                       <Text size="label" tone="muted">
-                        TLS fingerprint: {createdInvite.fingerprint.slice(0, 16)}…
+                        Fingerprint: {createdInvite.fingerprint.slice(0, 16)}…
                       </Text>
                     </Flex>
                   </Flex>
@@ -371,15 +353,12 @@ export function Remote({
         <AlertDialog.Content>
           <AlertDialog.Title>Allow remote assistance?</AlertDialog.Title>
           <AlertDialog.Description>
-            This authorizes the session once for local DCC discovery, attach, preview, and shell execution. You can
-            pause or end it at any time.
+            Allows access to local applications and shell until you pause or end the session.
           </AlertDialog.Description>
           {inspected ? (
             <AlertDialog.Body>
               <List.Section>
-                <List.Item trailing={inspected.initiator_name || inspected.selected_address}>
-                  Verified initiator
-                </List.Item>
+                <List.Item trailing={inspected.initiator_name || inspected.selected_address}>Initiator</List.Item>
                 {inspected.initiator_name ? <List.Item trailing={inspected.selected_address}>Address</List.Item> : null}
                 <List.Item trailing={inspected.capabilities.join(", ")}>Capabilities</List.Item>
                 <List.Item trailing={formatTime(inspected.expires_at)}>Expires</List.Item>

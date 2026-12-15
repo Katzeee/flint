@@ -6,18 +6,22 @@ import {
   EmptyState,
   Flex,
   Heading,
+  Icon,
+  IconButton,
   List,
   ListDetail,
   Page,
   PageBar,
   Skeleton,
   Text,
+  Tooltip,
 } from "@cairn/ui";
-import { RefreshCw } from "lucide-react";
+import { Check, Copy, RefreshCw } from "lucide-react";
+import { useState } from "react";
 import { readWorkflow, readWorkflows, type App, type Execution, type Workflow } from "./backend.js";
 import { executionPath, navigate, workflowPath } from "./navigation.js";
 import { useResource } from "./resource.js";
-import { Deferred, ErrorNotice, formatTime, workflowSummary } from "./shared.js";
+import { Deferred, ErrorNotice, formatDuration, formatTime, workflowSummary } from "./shared.js";
 
 const placeholderNames = ["Export scene assets", "Rebuild lighting", "Publish animation"];
 
@@ -61,11 +65,28 @@ function executionName(execution: Execution) {
 }
 
 function OutputBlock({ title, children }: Readonly<{ title: string; children: string }>) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(children);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard access can be unavailable in restricted contexts.
+    }
+  };
   return (
-    <Flex direction="column" gap="2">
-      <Heading as="h2" size="label" tone="muted">
-        {title}
-      </Heading>
+    <Flex direction="column" gap="2" minWidth="0">
+      <Flex align="center" justify="between" gap="2">
+        <Heading as="h2" size="label" tone="muted">
+          {title}
+        </Heading>
+        <Tooltip content={copied ? "Copied" : `Copy ${title.toLowerCase()}`}>
+          <IconButton aria-label={`Copy ${title.toLowerCase()}`} size="sm" variant="ghost" onClick={() => void copy()}>
+            <Icon glyph={copied ? Check : Copy} size="xs" />
+          </IconButton>
+        </Tooltip>
+      </Flex>
       <Code aria-label={title} block>
         {children}
       </Code>
@@ -93,7 +114,6 @@ function ExecutionPage({
         <Page.Content>
           <EmptyState>
             <EmptyState.Title>Execution not found</EmptyState.Title>
-            <EmptyState.Description>This workflow has no execution with that identifier.</EmptyState.Description>
           </EmptyState>
         </Page.Content>
       </Page.Root>
@@ -102,6 +122,13 @@ function ExecutionPage({
   const status = execution.status;
   const errors = [execution.stderr, execution.traceback].filter(Boolean).join("\n");
   const silent = !execution.stdout && !errors && !execution.error;
+  const meta = [
+    appName(apps, execution.instance_id),
+    formatTime(execution.started_at),
+    formatDuration(execution.started_at, execution.finished_at),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <Page.Root>
       <PageBar.Root>
@@ -110,12 +137,12 @@ function ExecutionPage({
         <PageBar.Subtitle>{workflow.name || "Untitled workflow"}</PageBar.Subtitle>
       </PageBar.Root>
       <Page.Content>
-        <List.Section title="Details">
-          <List.Item trailing={<Badge tone={statusTone(status)}>{statusLabel(status)}</Badge>}>Status</List.Item>
-          <List.Item trailing={appName(apps, execution.instance_id)}>Application</List.Item>
-          <List.Item trailing={formatTime(execution.started_at)}>Started</List.Item>
-          {execution.finished_at ? <List.Item trailing={formatTime(execution.finished_at)}>Finished</List.Item> : null}
-        </List.Section>
+        <Flex align="center" gap="3" wrap="wrap" minWidth="0">
+          <Badge tone={statusTone(status)}>{statusLabel(status)}</Badge>
+          <Text size="label" tone="muted">
+            {meta}
+          </Text>
+        </Flex>
         {execution.error ? (
           <Callout.Root tone="danger">
             <Callout.Body>
@@ -126,9 +153,7 @@ function ExecutionPage({
         ) : null}
         {execution.stdout ? <OutputBlock title="Output">{execution.stdout}</OutputBlock> : null}
         {errors ? <OutputBlock title="Error output">{errors}</OutputBlock> : null}
-        {silent ? (
-          <Text tone="muted">{status === "running" ? "Waiting for output…" : "No output recorded."}</Text>
-        ) : null}
+        {silent ? <Text tone="muted">{status === "running" ? "Running…" : "No output."}</Text> : null}
         {execution.code != null ? <OutputBlock title="Code">{execution.code}</OutputBlock> : null}
       </Page.Content>
     </Page.Root>
@@ -143,27 +168,37 @@ function WorkflowPage({
   apps: readonly App[];
 }>) {
   return (
-    <Flex direction="column" gap="6">
+    <Flex direction="column" gap="5" minWidth="0">
       {workflow.description ? (
-        <Text as="p" tone="muted">
+        <Text as="p" tone="muted" wrap="pretty">
           {workflow.description}
         </Text>
       ) : null}
-      <List.Section
-        title="Executions"
-        description={workflow.execs.length === 0 ? "No executions recorded." : undefined}
-      >
-        {workflow.execs.map((execution) => (
-          <List.Item
-            key={execution.execution_id}
-            href={`#/${executionPath(workflow.workflow_id, execution.execution_id)}`}
-            description={`${appName(apps, execution.instance_id)} · ${formatTime(execution.started_at)}`}
-            trailing={<Badge tone={statusTone(execution.status)}>{statusLabel(execution.status)}</Badge>}
-          >
-            {executionName(execution)}
-          </List.Item>
-        ))}
-      </List.Section>
+      {workflow.execs.length === 0 ? (
+        <Text tone="muted">No executions yet.</Text>
+      ) : (
+        <List.Section title="Executions">
+          {workflow.execs.map((execution) => {
+            const summary = [
+              appName(apps, execution.instance_id),
+              formatTime(execution.started_at),
+              formatDuration(execution.started_at, execution.finished_at),
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            return (
+              <List.Item
+                key={execution.execution_id}
+                href={`#/${executionPath(workflow.workflow_id, execution.execution_id)}`}
+                description={summary}
+                trailing={<Badge tone={statusTone(execution.status)}>{statusLabel(execution.status)}</Badge>}
+              >
+                {executionName(execution)}
+              </List.Item>
+            );
+          })}
+        </List.Section>
+      )}
     </Flex>
   );
 }
@@ -181,6 +216,7 @@ export function Workflows({
   const selected = useResource(selectedId ? `workflow:${selectedId}` : null, () => readWorkflow(selectedId!), 1500);
   return (
     <ListDetail.Root
+      resizable
       pane={selectedId ? "detail" : "list"}
       onPaneChange={(pane) => {
         if (pane === "list") navigate("workflows");
@@ -206,9 +242,6 @@ export function Workflows({
             <Page.Content>
               <EmptyState>
                 <EmptyState.Title>No workflows yet</EmptyState.Title>
-                <EmptyState.Description>
-                  Workflows created through Flint appear here with their execution records.
-                </EmptyState.Description>
               </EmptyState>
             </Page.Content>
           ) : null}
@@ -238,7 +271,7 @@ export function Workflows({
         ) : (
           <Page.Root>
             <PageBar.Root>
-              <PageBar.Title>{selected.data?.name || "Workflow details"}</PageBar.Title>
+              <PageBar.Title>{selected.data?.name || (selectedId ? "Workflow" : "")}</PageBar.Title>
               {selectedId ? (
                 <PageBar.Action icon={RefreshCw} label="Refresh execution records" onSelect={selected.reload} />
               ) : null}
@@ -247,7 +280,6 @@ export function Workflows({
               {!selectedId ? (
                 <EmptyState>
                   <EmptyState.Title>Select a workflow</EmptyState.Title>
-                  <EmptyState.Description>Inspect its executions, code, output and errors.</EmptyState.Description>
                 </EmptyState>
               ) : null}
               {selected.error ? <ErrorNotice error={selected.error} retry={selected.reload} /> : null}
