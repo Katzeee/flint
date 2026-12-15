@@ -122,6 +122,66 @@ impl PendingPeerRequest {
     }
 }
 
+/// Unified idle-clock and active-operation tracker shared by OutboundPeer and InboundAssist.
+/// Starts the idle clock on first connect (never on invite creation or reconnects), blocks idle
+/// while real work is active, and refreshes idle only when completed real work drains to zero.
+pub(super) struct ActivityTracker {
+    active_ops: usize,
+    last_activity: Instant,
+    connected_at: Option<String>,
+    last_activity_iso: Option<String>,
+}
+
+impl ActivityTracker {
+    pub(super) fn new(now: Instant) -> Self {
+        Self {
+            active_ops: 0,
+            last_activity: now,
+            connected_at: None,
+            last_activity_iso: None,
+        }
+    }
+
+    pub(super) fn mark_connected_if_first(&mut self) {
+        if self.connected_at.is_none() {
+            self.connected_at = Some(iso_now());
+            self.last_activity = Instant::now();
+        }
+    }
+
+    pub(super) fn begin_op(&mut self) {
+        self.active_ops += 1;
+    }
+
+    pub(super) fn end_op(&mut self, refresh_idle: bool) {
+        self.active_ops = self.active_ops.saturating_sub(1);
+        if refresh_idle && self.active_ops == 0 {
+            self.last_activity = Instant::now();
+            self.last_activity_iso = Some(iso_now());
+        }
+    }
+
+    pub(super) fn reset_active(&mut self) {
+        self.active_ops = 0;
+    }
+
+    pub(super) fn is_idle(&self, now: Instant, timeout: Duration) -> bool {
+        self.active_ops == 0 && now.duration_since(self.last_activity) >= timeout
+    }
+
+    pub(super) fn is_first_connect_pending(&self) -> bool {
+        self.connected_at.is_none()
+    }
+
+    pub(super) fn connected_at(&self) -> Option<String> {
+        self.connected_at.clone()
+    }
+
+    pub(super) fn last_activity_iso(&self) -> Option<String> {
+        self.last_activity_iso.clone()
+    }
+}
+
 /// An initiator-side (A) Peer session tracking one invited / connected remote Node (B).
 pub(super) struct OutboundPeer {
     pub(super) peer_id: String,
@@ -139,19 +199,15 @@ pub(super) struct OutboundPeer {
     pub(super) remote_address: Option<String>,
     pub(super) pending_rpcs: HashMap<String, PendingPeerRequest>,
     pub(super) waiters: Vec<oneshot::Sender<std::result::Result<PeerSessionInfo, Failure>>>,
-    /// Number of real active operations (exec/attach/info/focus); blocks idle timeout.
-    pub(super) active_ops: usize,
+    pub(super) activity: ActivityTracker,
     // Monotonic deadlines (never wall clock).
     pub(super) invite_deadline: Instant,
     pub(super) handshake_deadline: Option<Instant>,
     pub(super) offline_deadline: Option<Instant>,
-    pub(super) last_activity: Instant,
     pub(super) last_heartbeat: Instant,
     // Display timestamps (RFC 3339).
     pub(super) created_at: String,
     pub(super) expires_at: String,
-    pub(super) connected_at: Option<String>,
-    pub(super) last_activity_iso: Option<String>,
     pub(super) end_reason: Option<String>,
 }
 
@@ -161,6 +217,27 @@ impl OutboundPeer {
             .clone()
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| self.initiator_name.clone())
+    }
+
+    /// Validates that this outbound peer is Connected, negotiated `required_cap`, and has a live channel.
+    pub(super) fn require_connected_channel(&self, required_cap: &str) -> std::result::Result<PeerChannel, Failure> {
+        match self.state {
+            PeerState::Connected => {}
+            PeerState::Paused => return Err(Failure::new(FailureCode::PeerPaused)),
+            PeerState::Offline | PeerState::Pending | PeerState::Connecting => {
+                return Err(Failure::new(FailureCode::PeerOffline));
+            }
+            PeerState::Closing | PeerState::Ended => return Err(Failure::new(FailureCode::PeerClosed)),
+        }
+        if !self.negotiated_capabilities.iter().any(|c| c == required_cap) {
+            return Err(Failure::with_message(
+                FailureCode::PeerCapabilityDenied,
+                format!("remote peer did not authorize capability {required_cap:?}"),
+            ));
+        }
+        self.channel
+            .clone()
+            .ok_or_else(|| Failure::new(FailureCode::PeerOffline))
     }
 
     pub(super) fn to_info(&self) -> PeerSessionInfo {
@@ -177,8 +254,8 @@ impl OutboundPeer {
             capabilities: caps,
             created_at: self.created_at.clone(),
             expires_at: (self.state == PeerState::Pending).then(|| self.expires_at.clone()),
-            connected_at: self.connected_at.clone(),
-            last_activity_at: self.last_activity_iso.clone(),
+            connected_at: self.activity.connected_at(),
+            last_activity_at: self.activity.last_activity_iso(),
             end_reason: self.end_reason.clone(),
             remote_address: self.remote_address.clone(),
         }
@@ -192,8 +269,8 @@ impl OutboundPeer {
             role: "outbound_peer".into(),
             state: self.state as i32,
             capabilities: self.negotiated_capabilities.clone(),
-            connected_at: self.connected_at.clone(),
-            last_activity_at: self.last_activity_iso.clone(),
+            connected_at: self.activity.connected_at(),
+            last_activity_at: self.activity.last_activity_iso(),
         }
     }
 }
@@ -218,12 +295,9 @@ pub(super) struct InboundAssist {
     pub(super) conn_gen: u64,
     pub(super) channel: Option<PeerChannel>,
     pub(super) shutdown: CancellationToken,
-    pub(super) active_ops: usize,
+    pub(super) activity: ActivityTracker,
     pub(super) offline_deadline: Option<Instant>,
-    pub(super) last_activity: Instant,
     pub(super) created_at: String,
-    pub(super) connected_at: Option<String>,
-    pub(super) last_activity_iso: Option<String>,
     pub(super) end_reason: Option<String>,
     pub(super) cleanup_pending: bool,
 }
@@ -238,8 +312,8 @@ impl InboundAssist {
             capabilities: self.negotiated_capabilities.clone(),
             created_at: self.created_at.clone(),
             expires_at: None,
-            connected_at: self.connected_at.clone(),
-            last_activity_at: self.last_activity_iso.clone(),
+            connected_at: self.activity.connected_at(),
+            last_activity_at: self.activity.last_activity_iso(),
             end_reason: self.end_reason.clone(),
             remote_address: self.remote_addr.map(|a| a.to_string()),
         }
@@ -309,12 +383,9 @@ impl PeerStateStore {
             conn_gen: 0,
             channel: None,
             shutdown,
-            active_ops: 0,
+            activity: ActivityTracker::new(Instant::now()),
             offline_deadline: None,
-            last_activity: Instant::now(),
             created_at: iso_now(),
-            connected_at: None,
-            last_activity_iso: None,
             end_reason: None,
             cleanup_pending: false,
         });
@@ -370,11 +441,7 @@ impl PeerStateStore {
         } else {
             PeerState::Connected
         };
-        if inbound.connected_at.is_none() {
-            inbound.connected_at = Some(iso_now());
-            // Start idle clock on first connect (not on reconnects).
-            inbound.last_activity = Instant::now();
-        }
+        inbound.activity.mark_connected_if_first();
         Ok(())
     }
 
@@ -383,10 +450,119 @@ impl PeerStateStore {
         if self
             .inbound
             .as_ref()
-            .is_some_and(|i| i.slot_id == slot_id && i.connected_at.is_none())
+            .is_some_and(|i| i.slot_id == slot_id && i.activity.is_first_connect_pending())
         {
             self.inbound = None;
         }
+    }
+
+    pub(super) fn mark_inbound_offline(
+        &mut self,
+        slot_id: u64,
+        conn_gen: u64,
+        reconnect_window: Duration,
+    ) -> Option<String> {
+        let inbound = self.inbound.as_mut().filter(|i| i.slot_id == slot_id)?;
+        if !inbound.allow_reconnect || inbound.conn_gen != conn_gen {
+            return None;
+        }
+        inbound.state = PeerState::Offline;
+        inbound.channel = None;
+        inbound.activity.reset_active();
+        if inbound.offline_deadline.is_none() {
+            inbound.offline_deadline = Some(Instant::now() + reconnect_window);
+        }
+        let peer_id = inbound.peer_id.clone();
+        self.record_activity("session", &peer_id, "offline", "connection lost; attempting reconnect");
+        Some(peer_id)
+    }
+
+    pub(super) fn set_inbound_paused(
+        &mut self,
+        paused: bool,
+    ) -> std::result::Result<(PeerSessionInfo, String, Option<PeerChannel>, u64), Failure> {
+        let Some(inbound) = self.inbound.as_mut() else {
+            return Err(Failure::with_message(
+                FailureCode::PeerClosed,
+                "no active inbound remote assistance session",
+            ));
+        };
+        if matches!(inbound.state, PeerState::Closing | PeerState::Ended) {
+            return Err(Failure::new(FailureCode::PeerClosed));
+        }
+        inbound.local_paused = paused;
+        inbound.pause_revision += 1;
+        if inbound.state == PeerState::Connected && paused {
+            inbound.state = PeerState::Paused;
+        } else if inbound.state == PeerState::Paused && !paused {
+            inbound.state = PeerState::Connected;
+        }
+        let rev = inbound.pause_revision;
+        let peer_id = inbound.peer_id.clone();
+        let channel = inbound.channel.clone();
+        let info = inbound.to_info();
+        self.record_activity(
+            "session",
+            &peer_id,
+            if paused { "paused" } else { "resumed" },
+            if paused {
+                "remote assistance paused by helper"
+            } else {
+                "remote assistance resumed by helper"
+            },
+        );
+        Ok((info, peer_id, channel, rev))
+    }
+
+    pub(super) fn authorize_inbound(
+        &mut self,
+        conn_gen: u64,
+        required_caps: &[&str],
+        counts_as_activity: bool,
+    ) -> std::result::Result<String, Failure> {
+        let Some(inbound) = self.inbound.as_mut() else {
+            return Err(Failure::new(FailureCode::PeerClosed));
+        };
+        if inbound.conn_gen != conn_gen
+            || !inbound.allow_reconnect
+            || matches!(inbound.state, PeerState::Closing | PeerState::Ended)
+        {
+            return Err(Failure::new(FailureCode::PeerClosed));
+        }
+        if inbound.local_paused || inbound.state == PeerState::Paused {
+            return Err(Failure::new(FailureCode::PeerPaused));
+        }
+        if inbound.state != PeerState::Connected {
+            return Err(Failure::new(FailureCode::PeerOffline));
+        }
+        for &cap in required_caps {
+            if !inbound.negotiated_capabilities.iter().any(|c| c == cap) {
+                return Err(Failure::with_message(
+                    FailureCode::PeerCapabilityDenied,
+                    format!("capability {cap:?} was not negotiated"),
+                ));
+            }
+        }
+        if counts_as_activity {
+            inbound.activity.begin_op();
+        }
+        Ok(inbound.peer_id.clone())
+    }
+
+    pub(super) fn finish_inbound_op(&mut self, conn_gen: u64, refresh_idle: bool) {
+        if let Some(inbound) = self.inbound.as_mut().filter(|i| i.conn_gen == conn_gen) {
+            inbound.activity.end_op(refresh_idle);
+        }
+    }
+
+    pub(super) fn is_inbound_forwarding(&self, conn_gen: u64) -> bool {
+        self.inbound
+            .as_ref()
+            .is_some_and(|i| i.conn_gen == conn_gen && !i.local_paused && i.state == PeerState::Connected)
+    }
+
+    pub(super) fn insert_route(&mut self, instance_id: String, peer_id: String) {
+        self.routes.insert_single(instance_id, peer_id);
     }
 
     pub(super) fn clear_routes_for_peer(&mut self, peer_id: &str) {
@@ -521,16 +697,13 @@ impl PeerManager {
             remote_address: None,
             pending_rpcs: HashMap::new(),
             waiters: Vec::new(),
-            active_ops: 0,
+            activity: ActivityTracker::new(now_mono),
             invite_deadline: now_mono + ttl,
             handshake_deadline: None,
             offline_deadline: None,
-            last_activity: now_mono,
             last_heartbeat: now_mono,
             created_at,
             expires_at: expires_at.clone(),
-            connected_at: None,
-            last_activity_iso: None,
             end_reason: None,
         };
         self.store.lock().unwrap().outbound.insert(peer_id.clone(), peer);
@@ -811,9 +984,7 @@ impl PeerManager {
                     PeerState::Connected | PeerState::Paused => {
                         if now.duration_since(peer.last_heartbeat) >= HEARTBEAT_IDLE_TIMEOUT {
                             outbound_to_offline.push((peer_id.clone(), peer.conn_gen));
-                        } else if peer.active_ops == 0
-                            && now.duration_since(peer.last_activity) >= self.timings.idle_timeout
-                        {
+                        } else if peer.activity.is_idle(now, self.timings.idle_timeout) {
                             outbound_to_close.push((peer_id.clone(), "idle_timeout"));
                         }
                     }
@@ -837,9 +1008,7 @@ impl PeerManager {
                         }
                     }
                     PeerState::Connected | PeerState::Paused => {
-                        if inbound.active_ops == 0
-                            && now.duration_since(inbound.last_activity) >= self.timings.idle_timeout
-                        {
+                        if inbound.activity.is_idle(now, self.timings.idle_timeout) {
                             inbound_to_close = Some((inbound.slot_id, "idle_timeout"));
                         }
                     }
@@ -888,10 +1057,10 @@ impl PeerManager {
             peer.state = PeerState::Offline;
             // Start 2m offline deadline ONLY when entering Offline (never extended by retries).
             peer.offline_deadline = Some(Instant::now() + self.timings.reconnect_window);
-            peer.active_ops = 0;
+            peer.activity.reset_active();
             let channel = peer.channel.take();
             let pending: Vec<_> = peer.pending_rpcs.drain().map(|(_, req)| req).collect();
-            store.clear_routes_for_peer(peer_id);
+            // Keep routes across transient Offline so reconnect resumes immediately without re-listing.
             (channel, pending)
         };
         if let Some(ch) = channel {
@@ -937,11 +1106,11 @@ impl PeerManager {
             .collect()
     }
 
-    pub(super) fn peer_route_for_instance(&self, instance_id: &str) -> Option<String> {
+    pub(super) fn peer_route_for_instance(&self, instance_id: &str) -> Option<(String, PeerState)> {
         let store = self.store.lock().unwrap();
         let peer_id = store.routes.peer_for(instance_id)?;
         let peer = store.outbound.get(peer_id)?;
-        (peer.state == PeerState::Connected).then(|| peer_id.to_string())
+        (!matches!(peer.state, PeerState::Closing | PeerState::Ended)).then(|| (peer_id.to_string(), peer.state))
     }
 }
 

@@ -217,16 +217,38 @@ async fn full_tls_peer_lifecycle_pause_kills_shell_and_resume_restores() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(b.handle.0.shell.active_count_for_owner(&invite.peer_id), 0);
 
-    // New RPC while paused returns PeerPaused
+    // New RPCs while paused return PeerPaused (including omitted-node exec using retained route).
     let err = apps::list(&a.handle, None, Some(invite.peer_id.clone()))
         .await
         .unwrap_err();
     assert!(err.is(FailureCode::PeerPaused), "{err}");
+    let paused_exec = executions::execute(
+        &a.handle,
+        ExecuteRequest {
+            instance_id: b_shell.instance_id.clone(),
+            workflow_id: wf.clone(),
+            code: "Write-Output 'SHOULD_BE_PAUSED'".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(paused_exec.is(FailureCode::PeerPaused), "{paused_exec}");
 
-    // 6. Resume -> works again
+    // 6. Resume -> omitted-node exec works IMMEDIATELY without re-listing apps.
     let resumed = helper::set_paused(&b.handle, false).await.unwrap();
     assert_eq!(resumed.state(), PeerState::Connected);
     tokio::time::sleep(Duration::from_millis(100)).await;
+    let (_resumed_id, resumed_done) = executions::execute(
+        &a.handle,
+        ExecuteRequest {
+            instance_id: b_shell.instance_id.clone(),
+            workflow_id: wf.clone(),
+            code: "Write-Output 'RESUMED_OK'".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(resumed_done.await.unwrap().status(), ExecutionStatus::Succeeded);
     let after_resume = apps::list(&a.handle, None, Some(invite.peer_id.clone())).await.unwrap();
     assert!(after_resume.iter().any(|app| app.host == "shell"));
 
@@ -773,7 +795,15 @@ async fn offline_inbound_session_rejects_authorization() {
         inbound.conn_gen
     };
 
-    let err = helper::check_inbound_authorization(&b.handle, conn_gen, "apps", false).unwrap_err();
+    let err = b
+        .handle
+        .0
+        .peers
+        .store
+        .lock()
+        .unwrap()
+        .authorize_inbound(conn_gen, &["apps"], false)
+        .unwrap_err();
     assert!(err.is(FailureCode::PeerOffline), "{err}");
 
     b.stop().await;

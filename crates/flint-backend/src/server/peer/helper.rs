@@ -1,7 +1,6 @@
 //! Helper-side (B) pinned TLS 1.3 connector, single inbound session lifecycle, and incoming RPC dispatch.
 
 use super::*;
-use crate::store::now as iso_now;
 use flint_contracts::{
     protocol::{
         ExecutionOutputUpdate, Failure, FailureCode, InspectRemoteInviteResponse, JoinRemoteSessionRequest,
@@ -350,23 +349,12 @@ async fn maintain_inbound_connection(
                 return;
             }
             // Transition to Offline and immediately kill remote-owned Shell subprocess trees.
-            let peer_id = {
-                let mut store = backend.0.peers.store.lock().unwrap();
-                let Some(inbound) = store.inbound.as_mut().filter(|i| i.slot_id == slot_id) else {
-                    return;
-                };
-                if !inbound.allow_reconnect || inbound.conn_gen != conn_gen {
-                    return;
-                }
-                inbound.state = PeerState::Offline;
-                inbound.channel = None;
-                inbound.active_ops = 0;
-                if inbound.offline_deadline.is_none() {
-                    inbound.offline_deadline = Some(Instant::now() + backend.0.peers.timings.reconnect_window);
-                }
-                let peer_id = inbound.peer_id.clone();
-                store.record_activity("session", &peer_id, "offline", "connection lost; attempting reconnect");
-                peer_id
+            let Some(peer_id) = backend.0.peers.store.lock().unwrap().mark_inbound_offline(
+                slot_id,
+                conn_gen,
+                backend.0.peers.timings.reconnect_window,
+            ) else {
+                return;
             };
             let _ = backend.0.shell.terminate_owner(&peer_id);
         }
@@ -547,51 +535,37 @@ async fn run_single_inbound_connection(
     explicit_end
 }
 
-pub(super) fn check_inbound_authorization(
+async fn run_inbound_pid_rpc<Fut>(
     backend: &BackendHandle,
     conn_gen: u64,
-    capability: &str,
-    counts_as_activity: bool,
-) -> std::result::Result<String, Failure> {
+    cap: &str,
+    action: &str,
+    pid: u32,
+    work: Fut,
+) -> Payload
+where
+    Fut: std::future::Future<Output = std::result::Result<Payload, Failure>>,
+{
+    let auth = backend
+        .0
+        .peers
+        .store
+        .lock()
+        .unwrap()
+        .authorize_inbound(conn_gen, &[cap], true);
+    if let Err(failure) = auth {
+        return Payload::Failure(failure);
+    }
+    let res = work.await;
     let mut store = backend.0.peers.store.lock().unwrap();
-    let Some(inbound) = store.inbound.as_mut() else {
-        return Err(Failure::new(FailureCode::PeerClosed));
-    };
-    if inbound.conn_gen != conn_gen
-        || !inbound.allow_reconnect
-        || matches!(inbound.state, PeerState::Closing | PeerState::Ended)
-    {
-        return Err(Failure::new(FailureCode::PeerClosed));
-    }
-    if inbound.local_paused || inbound.state == PeerState::Paused {
-        return Err(Failure::new(FailureCode::PeerPaused));
-    }
-    if inbound.state != PeerState::Connected {
-        return Err(Failure::new(FailureCode::PeerOffline));
-    }
-    if !inbound.negotiated_capabilities.iter().any(|c| c == capability) {
-        return Err(Failure::with_message(
-            FailureCode::PeerCapabilityDenied,
-            format!("capability {capability:?} was not negotiated"),
-        ));
-    }
-    if counts_as_activity {
-        inbound.active_ops += 1;
-    }
-    Ok(inbound.peer_id.clone())
-}
-
-fn finish_inbound_op(backend: &BackendHandle, conn_gen: u64, succeeded: bool) {
-    let mut store = backend.0.peers.store.lock().unwrap();
-    if let Some(inbound) = store.inbound.as_mut() {
-        if inbound.conn_gen == conn_gen {
-            inbound.active_ops = inbound.active_ops.saturating_sub(1);
-            if succeeded && inbound.active_ops == 0 {
-                inbound.last_activity = Instant::now();
-                inbound.last_activity_iso = Some(iso_now());
-            }
-        }
-    }
+    store.finish_inbound_op(conn_gen, res.is_ok());
+    store.record_activity(
+        action,
+        format!("pid:{pid}"),
+        if res.is_ok() { "ok" } else { "failed" },
+        format!("{action} local pid {pid}"),
+    );
+    res.unwrap_or_else(Payload::Failure)
 }
 
 async fn handle_incoming_rpc(
@@ -601,107 +575,72 @@ async fn handle_incoming_rpc(
     request_id: String,
     payload: Payload,
 ) {
-    match payload {
+    let reply = match payload {
         Payload::PeerListAppsRequest(req) => {
-            let reply = match check_inbound_authorization(&backend, conn_gen, "apps", false) {
-                Ok(_) => match apps::list_local_node(&backend, req.host, false).await {
-                    Ok(apps) => Payload::PeerListAppsResponse(PeerListAppsResponse { apps }),
-                    Err(failure) => Payload::Failure(failure),
-                },
+            let auth = backend
+                .0
+                .peers
+                .store
+                .lock()
+                .unwrap()
+                .authorize_inbound(conn_gen, &["apps"], false);
+            match auth {
+                Ok(_) => apps::list_local_node(&backend, req.host, false)
+                    .await
+                    .map(|apps| Payload::PeerListAppsResponse(PeerListAppsResponse { apps }))
+                    .unwrap_or_else(Payload::Failure),
                 Err(failure) => Payload::Failure(failure),
-            };
-            let _ = channel.send_rpc(envelope(request_id, reply)).await;
+            }
         }
         Payload::PeerGetAppInfoRequest(req) => {
-            let cap = if req.preview { "preview" } else { "apps" };
-            let reply = match check_inbound_authorization(&backend, conn_gen, cap, true) {
-                Ok(_) => {
-                    let res = apps::info_local(&backend, req.pid, req.preview).await;
-                    finish_inbound_op(&backend, conn_gen, res.is_ok());
-                    backend.0.peers.store.lock().unwrap().record_activity(
-                        if req.preview { "preview" } else { "info" },
-                        format!("pid:{}", req.pid),
-                        if res.is_ok() { "ok" } else { "failed" },
-                        format!("inspected local pid {}", req.pid),
-                    );
-                    match res {
-                        Ok(info) => Payload::PeerGetAppInfoResponse(PeerGetAppInfoResponse { info: Some(info) }),
-                        Err(failure) => Payload::Failure(failure),
-                    }
-                }
-                Err(failure) => Payload::Failure(failure),
+            let (cap, action) = if req.preview {
+                ("preview", "preview")
+            } else {
+                ("apps", "info")
             };
-            let _ = channel.send_rpc(envelope(request_id, reply)).await;
+            run_inbound_pid_rpc(&backend, conn_gen, cap, action, req.pid, async {
+                apps::info_local(&backend, req.pid, req.preview)
+                    .await
+                    .map(|info| Payload::PeerGetAppInfoResponse(PeerGetAppInfoResponse { info: Some(info) }))
+            })
+            .await
         }
         Payload::PeerFocusAppRequest(req) => {
-            let reply = match check_inbound_authorization(&backend, conn_gen, "apps", true) {
-                Ok(_) => {
-                    let res = apps::focus_local(req.pid).await;
-                    finish_inbound_op(&backend, conn_gen, res.is_ok());
-                    backend.0.peers.store.lock().unwrap().record_activity(
-                        "focus",
-                        format!("pid:{}", req.pid),
-                        if res.is_ok() { "ok" } else { "failed" },
-                        format!("focused local pid {}", req.pid),
-                    );
-                    match res {
-                        Ok(()) => Payload::PeerFocusAppResponse(PeerFocusAppResponse {}),
-                        Err(failure) => Payload::Failure(failure),
-                    }
-                }
-                Err(failure) => Payload::Failure(failure),
-            };
-            let _ = channel.send_rpc(envelope(request_id, reply)).await;
+            run_inbound_pid_rpc(&backend, conn_gen, "apps", "focus", req.pid, async {
+                apps::focus_local(req.pid)
+                    .await
+                    .map(|()| Payload::PeerFocusAppResponse(PeerFocusAppResponse {}))
+            })
+            .await
         }
         Payload::PeerAttachRequest(req) => {
-            let reply = match check_inbound_authorization(&backend, conn_gen, "attach", true) {
-                Ok(_) => {
-                    let res = apps::attach_local(&backend, req.pid, req.host_kind, req.name).await;
-                    finish_inbound_op(&backend, conn_gen, res.is_ok());
-                    backend.0.peers.store.lock().unwrap().record_activity(
-                        "attach",
-                        format!("pid:{}", req.pid),
-                        if res.is_ok() { "ok" } else { "failed" },
-                        format!("attached bridge to local pid {}", req.pid),
-                    );
-                    match res {
-                        Ok(app) => Payload::PeerAttachResponse(PeerAttachResponse { app: Some(app) }),
-                        Err(failure) => Payload::Failure(failure),
-                    }
-                }
-                Err(failure) => Payload::Failure(failure),
-            };
-            let _ = channel.send_rpc(envelope(request_id, reply)).await;
+            run_inbound_pid_rpc(&backend, conn_gen, "attach", "attach", req.pid, async {
+                apps::attach_local(&backend, req.pid, req.host_kind, req.name)
+                    .await
+                    .map(|app| Payload::PeerAttachResponse(PeerAttachResponse { app: Some(app) }))
+            })
+            .await
         }
         Payload::PeerExecuteRequest(req) => {
-            let required_cap = if req.instance_id == backend.0.shell.instance_id() {
-                "shell"
+            let caps: &[&str] = if req.instance_id == backend.0.shell.instance_id() {
+                &["shell", "exec"]
             } else {
-                "exec"
+                &["exec"]
             };
-            let peer_id = match check_inbound_authorization(&backend, conn_gen, required_cap, true) {
+            let auth = backend
+                .0
+                .peers
+                .store
+                .lock()
+                .unwrap()
+                .authorize_inbound(conn_gen, caps, true);
+            let peer_id = match auth {
                 Ok(id) => id,
                 Err(failure) => {
                     let _ = channel.send_rpc(envelope(request_id, Payload::Failure(failure))).await;
                     return;
                 }
             };
-            // Also require general "exec" capability even for shell.
-            if required_cap == "shell" {
-                let allowed = backend.0.peers.store.lock().unwrap().inbound.as_ref().is_some_and(|i| {
-                    i.conn_gen == conn_gen && !i.local_paused && i.negotiated_capabilities.iter().any(|c| c == "exec")
-                });
-                if !allowed {
-                    finish_inbound_op(&backend, conn_gen, false);
-                    let _ = channel
-                        .send_rpc(envelope(
-                            request_id,
-                            Payload::Failure(Failure::new(FailureCode::PeerCapabilityDenied)),
-                        ))
-                        .await;
-                    return;
-                }
-            }
 
             let (tx, mut rx) = mpsc::unbounded_channel();
             let sink = executions::ExecutionSink::Peer { tx };
@@ -709,13 +648,11 @@ async fn handle_incoming_rpc(
             let dispatch_res =
                 executions::dispatch_local(&backend, &req.instance_id, req.code, req.filename, Some(peer_id), sink);
             if let Err(failure) = dispatch_res {
-                finish_inbound_op(&backend, conn_gen, false);
-                backend.0.peers.store.lock().unwrap().record_activity(
-                    "exec",
-                    target_id,
-                    "rejected",
-                    failure.message.clone(),
-                );
+                {
+                    let mut store = backend.0.peers.store.lock().unwrap();
+                    store.finish_inbound_op(conn_gen, false);
+                    store.record_activity("exec", target_id, "rejected", failure.message.clone());
+                }
                 let _ = channel.send_rpc(envelope(request_id, Payload::Failure(failure))).await;
                 return;
             }
@@ -727,18 +664,9 @@ async fn handle_incoming_rpc(
                 format!("executing on {target_id}"),
             );
 
-            let mut succeeded = false;
+            let mut completed_run = false;
             while let Some(event) = rx.recv().await {
-                // Stop forwarding output immediately if paused or connection generation advanced.
-                let still_forwarding = backend
-                    .0
-                    .peers
-                    .store
-                    .lock()
-                    .unwrap()
-                    .inbound
-                    .as_ref()
-                    .is_some_and(|i| i.conn_gen == conn_gen && !i.local_paused && i.state == PeerState::Connected);
+                let still_forwarding = backend.0.peers.store.lock().unwrap().is_inbound_forwarding(conn_gen);
                 match event {
                     executions::PeerExecEvent::Output(update) => {
                         if !still_forwarding {
@@ -755,7 +683,8 @@ async fn handle_incoming_rpc(
                         }
                     }
                     executions::PeerExecEvent::Finish(resp) => {
-                        succeeded = resp.status() == ExecutionStatus::Succeeded;
+                        completed_run = still_forwarding;
+                        let succeeded = resp.status() == ExecutionStatus::Succeeded;
                         backend.0.peers.store.lock().unwrap().record_activity(
                             "exec",
                             &target_id,
@@ -781,17 +710,18 @@ async fn handle_incoming_rpc(
                     }
                 }
             }
-            finish_inbound_op(&backend, conn_gen, succeeded);
+            backend
+                .0
+                .peers
+                .store
+                .lock()
+                .unwrap()
+                .finish_inbound_op(conn_gen, completed_run);
+            return;
         }
-        _ => {
-            let _ = channel
-                .send_rpc(envelope(
-                    request_id,
-                    Payload::Failure(Failure::new(FailureCode::UnknownRequest)),
-                ))
-                .await;
-        }
-    }
+        _ => Payload::Failure(Failure::new(FailureCode::UnknownRequest)),
+    };
+    let _ = channel.send_rpc(envelope(request_id, reply)).await;
 }
 
 fn chunk_output_update(update: ExecutionOutputUpdate) -> Vec<ExecutionOutputUpdate> {
@@ -838,40 +768,7 @@ fn split_utf8_chunks(mut s: &str, max_bytes: usize) -> Vec<&str> {
 /// Updates B's local pause flag FIRST (stopping local dispatch & killing remote Shell jobs when pausing),
 /// then notifies A with the new pause revision.
 pub(crate) async fn set_paused(backend: &BackendHandle, paused: bool) -> std::result::Result<PeerSessionInfo, Failure> {
-    let (info, peer_id, channel, rev) = {
-        let mut store = backend.0.peers.store.lock().unwrap();
-        let Some(inbound) = store.inbound.as_mut() else {
-            return Err(Failure::with_message(
-                FailureCode::PeerClosed,
-                "no active inbound remote assistance session",
-            ));
-        };
-        if matches!(inbound.state, PeerState::Closing | PeerState::Ended) {
-            return Err(Failure::new(FailureCode::PeerClosed));
-        }
-        inbound.local_paused = paused;
-        inbound.pause_revision += 1;
-        if inbound.state == PeerState::Connected && paused {
-            inbound.state = PeerState::Paused;
-        } else if inbound.state == PeerState::Paused && !paused {
-            inbound.state = PeerState::Connected;
-        }
-        let rev = inbound.pause_revision;
-        let peer_id = inbound.peer_id.clone();
-        let channel = inbound.channel.clone();
-        let info = inbound.to_info();
-        store.record_activity(
-            "session",
-            &peer_id,
-            if paused { "paused" } else { "resumed" },
-            if paused {
-                "remote assistance paused by helper"
-            } else {
-                "remote assistance resumed by helper"
-            },
-        );
-        (info, peer_id, channel, rev)
-    };
+    let (info, peer_id, channel, rev) = backend.0.peers.store.lock().unwrap().set_inbound_paused(paused)?;
 
     // On pause, immediately terminate remote-owned Shell subprocess trees on B.
     if paused {

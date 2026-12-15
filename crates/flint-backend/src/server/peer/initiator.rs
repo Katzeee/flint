@@ -1,7 +1,6 @@
 //! Initiator-side (A) TLS 1.3 Peer handler on port 6321 and A -> B multiplexed RPC forwarding.
 
 use super::*;
-use crate::store::now as iso_now;
 use flint_contracts::{
     protocol::{
         App, ExecuteResponse, ExecutionStatus, Failure, FailureCode, GetAppInfoResponse, HostExecuteResponse,
@@ -286,11 +285,7 @@ async fn handle_connect(
         } else {
             PeerState::Connected
         };
-        if peer.connected_at.is_none() {
-            peer.connected_at = Some(iso_now());
-            // Start idle timer when the session first connects (not at invite creation, and not on reconnects).
-            peer.last_activity = Instant::now();
-        }
+        peer.activity.mark_connected_if_first();
         peer.last_heartbeat = Instant::now();
         let info = peer.to_info();
         let waiters: Vec<_> = peer.waiters.drain(..).collect();
@@ -316,15 +311,9 @@ async fn handle_connect(
             Payload::PeerHeartbeat(hb) => {
                 let (ack, pending_execs) = {
                     let mut store = backend.0.peers.store.lock().unwrap();
-                    let PeerStateStore { outbound, routes, .. } = &mut *store;
-                    if let Some(peer) = outbound.get_mut(&peer_id) {
-                        if peer.conn_gen == conn_gen {
-                            peer.last_heartbeat = Instant::now();
-                            let interrupted = apply_pause_state(peer, routes, hb.paused, hb.pause_revision);
-                            (true, interrupted)
-                        } else {
-                            (false, Vec::new())
-                        }
+                    if let Some(peer) = store.outbound.get_mut(&peer_id).filter(|p| p.conn_gen == conn_gen) {
+                        peer.last_heartbeat = Instant::now();
+                        (true, apply_pause_state(peer, hb.paused, hb.pause_revision))
                     } else {
                         (false, Vec::new())
                     }
@@ -342,14 +331,10 @@ async fn handle_connect(
             Payload::PeerStateUpdate(update) => {
                 let pending_execs = {
                     let mut store = backend.0.peers.store.lock().unwrap();
-                    let PeerStateStore { outbound, routes, .. } = &mut *store;
-                    let Some(peer) = outbound.get_mut(&peer_id) else {
+                    let Some(peer) = store.outbound.get_mut(&peer_id).filter(|p| p.conn_gen == conn_gen) else {
                         break;
                     };
-                    if peer.conn_gen != conn_gen {
-                        break;
-                    }
-                    apply_pause_state(peer, routes, update.paused, update.pause_revision)
+                    apply_pause_state(peer, update.paused, update.pause_revision)
                 };
                 for exec in pending_execs {
                     exec.fail_disconnected();
@@ -392,7 +377,7 @@ async fn handle_connect(
                             return None;
                         }
                         let req = peer.pending_rpcs.remove(&message.request_id)?;
-                        finish_active_op(peer);
+                        peer.activity.end_op(true);
                         Some(req)
                     })
                 };
@@ -425,7 +410,8 @@ async fn handle_connect(
                         }
                         let req = peer.pending_rpcs.remove(&message.request_id)?;
                         if matches!(req, PendingPeerRequest::Execution { .. }) {
-                            finish_active_op(peer);
+                            // Rejected requests must not extend idle timeout.
+                            peer.activity.end_op(false);
                         }
                         Some(req)
                     })
@@ -481,19 +467,14 @@ async fn handle_connect(
     Ok(())
 }
 
-fn apply_pause_state(
-    peer: &mut OutboundPeer,
-    routes: &mut routes::PeerRouteTable,
-    paused: bool,
-    pause_revision: u64,
-) -> Vec<PendingPeerRequest> {
+fn apply_pause_state(peer: &mut OutboundPeer, paused: bool, pause_revision: u64) -> Vec<PendingPeerRequest> {
     if pause_revision < peer.pause_revision {
         return Vec::new();
     }
     peer.pause_revision = pause_revision;
     if paused && peer.state == PeerState::Connected {
         peer.state = PeerState::Paused;
-        routes.clear_peer(&peer.peer_id);
+        // Retain routes across transient Pause so Resume works without re-listing apps.
         let exec_ids: Vec<String> = peer
             .pending_rpcs
             .iter()
@@ -503,7 +484,7 @@ fn apply_pause_state(
         let mut interrupted = Vec::new();
         for id in exec_ids {
             if let Some(req) = peer.pending_rpcs.remove(&id) {
-                finish_active_op(peer);
+                peer.activity.end_op(false);
                 interrupted.push(req);
             }
         }
@@ -512,14 +493,6 @@ fn apply_pause_state(
         peer.state = PeerState::Connected;
     }
     Vec::new()
-}
-
-fn finish_active_op(peer: &mut OutboundPeer) {
-    peer.active_ops = peer.active_ops.saturating_sub(1);
-    if peer.active_ops == 0 {
-        peer.last_activity = Instant::now();
-        peer.last_activity_iso = Some(iso_now());
-    }
 }
 
 /// Dispatches a unary RPC from A to Connected peer B.
@@ -542,28 +515,12 @@ async fn call_peer_unary(
                 format!("unknown node {peer_id}"),
             ));
         };
-        match peer.state {
-            PeerState::Connected => {}
-            PeerState::Paused => return Err(Failure::new(FailureCode::PeerPaused)),
-            PeerState::Offline | PeerState::Pending | PeerState::Connecting => {
-                return Err(Failure::new(FailureCode::PeerOffline));
-            }
-            PeerState::Closing | PeerState::Ended => return Err(Failure::new(FailureCode::PeerClosed)),
-        }
-        if !peer.negotiated_capabilities.iter().any(|c| c == required_capability) {
-            return Err(Failure::with_message(
-                FailureCode::PeerCapabilityDenied,
-                format!("remote peer did not authorize capability {required_capability:?}"),
-            ));
-        }
-        let Some(channel) = peer.channel.clone() else {
-            return Err(Failure::new(FailureCode::PeerOffline));
-        };
+        let channel = peer.require_connected_channel(required_capability)?;
         let (tx, rx) = oneshot::channel();
         peer.pending_rpcs
             .insert(request_id.clone(), PendingPeerRequest::Unary(tx));
         if counts_as_activity {
-            peer.active_ops += 1;
+            peer.activity.begin_op();
         }
         (channel, peer.display_name(), rx)
     };
@@ -573,7 +530,7 @@ async fn call_peer_unary(
         if let Some(peer) = store.outbound.get_mut(peer_id) {
             peer.pending_rpcs.remove(&request_id);
             if counts_as_activity {
-                finish_active_op(peer);
+                peer.activity.end_op(false);
             }
         }
         return Err(failure);
@@ -597,12 +554,7 @@ async fn call_peer_unary(
     if counts_as_activity {
         let mut store = backend.0.peers.store.lock().unwrap();
         if let Some(peer) = store.outbound.get_mut(peer_id) {
-            // Rejected requests (e.g. PeerPaused) must not refresh idle timer.
-            if response.is_ok() {
-                finish_active_op(peer);
-            } else {
-                peer.active_ops = peer.active_ops.saturating_sub(1);
-            }
+            peer.activity.end_op(response.is_ok());
         }
     }
 
@@ -732,8 +684,7 @@ pub(crate) async fn attach(
             .store
             .lock()
             .unwrap()
-            .routes
-            .insert_single(app.instance_id.clone(), peer_id.to_string());
+            .insert_route(app.instance_id.clone(), peer_id.to_string());
     }
     Ok(app)
 }
@@ -753,23 +704,7 @@ pub(crate) fn submit_execution(
                 format!("unknown node {peer_id}"),
             ));
         };
-        match peer.state {
-            PeerState::Connected => {}
-            PeerState::Paused => return Err(Failure::new(FailureCode::PeerPaused)),
-            PeerState::Offline | PeerState::Pending | PeerState::Connecting => {
-                return Err(Failure::new(FailureCode::PeerOffline));
-            }
-            PeerState::Closing | PeerState::Ended => return Err(Failure::new(FailureCode::PeerClosed)),
-        }
-        if !peer.negotiated_capabilities.iter().any(|c| c == "exec") {
-            return Err(Failure::with_message(
-                FailureCode::PeerCapabilityDenied,
-                "remote peer did not authorize capability \"exec\"",
-            ));
-        }
-        let Some(channel) = peer.channel.clone() else {
-            return Err(Failure::new(FailureCode::PeerOffline));
-        };
+        let channel = peer.require_connected_channel("exec")?;
         let execution_id = backend
             .0
             .store
@@ -784,7 +719,7 @@ pub(crate) fn submit_execution(
                 result: tx,
             },
         );
-        peer.active_ops += 1;
+        peer.activity.begin_op();
         (channel, rx, execution_id)
     };
 
@@ -804,7 +739,7 @@ pub(crate) fn submit_execution(
                 let mut store = backend_clone.0.peers.store.lock().unwrap();
                 store.outbound.get_mut(&peer_id_owned).and_then(|peer| {
                     let req = peer.pending_rpcs.remove(&request_id)?;
-                    peer.active_ops = peer.active_ops.saturating_sub(1);
+                    peer.activity.end_op(false);
                     Some(req)
                 })
             };
