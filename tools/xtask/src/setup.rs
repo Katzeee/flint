@@ -150,10 +150,9 @@ pub(super) fn run(root: &Path) -> Result<()> {
         &["submodule", "update", "--init", "--", "apps/flint/cairn"],
         &[],
     )?;
-    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
     execute(
         &root.join("apps/flint"),
-        npm,
+        "npm",
         &["ci", "--include=dev", "--engine-strict", "--no-audit", "--no-fund"],
         &[],
     )?;

@@ -1,4 +1,7 @@
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
+
+#[path = "../../../tools/npm.rs"]
+mod npm;
 
 fn watch_sources(directory: &Path) {
     for entry in fs::read_dir(directory).expect("Cannot read source directory") {
@@ -56,8 +59,7 @@ fn build_frontend() {
         watch_sources(&root.join(directory));
     }
     let frontend = root.join("apps/flint");
-    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
-    let status = Command::new(npm)
+    let status = npm::command()
         .current_dir(&frontend)
         .args(["run", "build"])
         .status()

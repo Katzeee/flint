@@ -8,6 +8,8 @@ use std::{
 
 use anyhow::{Context, Result};
 
+#[path = "../../npm.rs"]
+mod npm;
 mod setup;
 
 struct Suite {
@@ -83,18 +85,16 @@ fn rust(root: &Path) -> Result<()> {
 }
 
 fn gui_checks(root: &Path) -> Result<()> {
-    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
     let app = root.join("apps/flint");
-    execute(&app, npm, &["run", "format:check"], &[])?;
-    execute(&app, npm, &["run", "lint"], &[])
+    execute(&app, "npm", &["run", "format:check"], &[])?;
+    execute(&app, "npm", &["run", "lint"], &[])
 }
 
 fn gui(root: &Path) -> Result<()> {
     gui_checks(root)?;
-    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
     let app = root.join("apps/flint");
-    execute(&app, npm, &["run", "typecheck"], &[])?;
-    execute(&app, npm, &["test"], &[])
+    execute(&app, "npm", &["run", "typecheck"], &[])?;
+    execute(&app, "npm", &["test"], &[])
 }
 
 fn python_tool(root: &Path, command: &[&str]) -> Result<()> {
@@ -282,7 +282,11 @@ fn target_dir(root: &Path) -> PathBuf {
 
 fn execute(directory: &Path, program: &str, args: &[&str], envs: &[(&str, &OsStr)]) -> Result<()> {
     println!("> {program} {}", args.join(" "));
-    let status = Command::new(program)
+    let mut command = match program {
+        "npm" => npm::command(),
+        _ => Command::new(program),
+    };
+    let status = command
         .args(args)
         .envs(envs.iter().copied())
         .current_dir(directory)
