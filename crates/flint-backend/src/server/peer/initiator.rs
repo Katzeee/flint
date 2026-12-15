@@ -605,7 +605,7 @@ pub(crate) async fn app_info(
         peer_id,
         cap,
         Payload::PeerGetAppInfoRequest(PeerGetAppInfoRequest { pid, preview }),
-        backend.0.config.timeout,
+        backend.0.timeout,
         true,
     )
     .await?;
@@ -636,7 +636,7 @@ pub(crate) async fn focus_app(backend: &BackendHandle, peer_id: &str, pid: u32) 
         peer_id,
         "apps",
         Payload::PeerFocusAppRequest(PeerFocusAppRequest { pid }),
-        backend.0.config.timeout,
+        backend.0.timeout,
         true,
     )
     .await?;
@@ -661,7 +661,7 @@ pub(crate) async fn attach(
         peer_id,
         "attach",
         Payload::PeerAttachRequest(PeerAttachRequest { pid, host_kind, name }),
-        backend.0.config.timeout + Duration::from_secs(5),
+        backend.0.timeout + Duration::from_secs(5),
         true,
     )
     .await?;

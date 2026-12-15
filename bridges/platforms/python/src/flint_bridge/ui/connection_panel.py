@@ -5,19 +5,17 @@ is retrying. A refused connection action is that action's result: it appears
 beside the buttons until the next action, and polling never replaces it.
 """
 
+from ..connection.settings import (
+    active_summary,
+    connection_label,
+    connection_obstacle,
+    normalize_port,
+    settings_differ,
+)
 from ..qt import resolve_qt
 
 _qt = resolve_qt()
 QtCore, QtWidgets = _qt.QtCore, _qt.QtWidgets
-
-
-def connection_label(snapshot):
-    return snapshot["connection"]["state"].replace("_", " ").title() if snapshot else "Stopped"
-
-
-def connection_obstacle(snapshot):
-    obstacle = snapshot["connection"].get("obstacle") if snapshot else None
-    return obstacle["message"] if obstacle else None
 
 
 class ConnectionPanel(QtWidgets.QDialog):
@@ -98,21 +96,14 @@ class ConnectionPanel(QtWidgets.QDialog):
 
     def refresh(self):
         snapshot = self._snapshot()
-        active = snapshot["settings"] if snapshot else None
         self.status.setText(connection_label(snapshot))
-        if active:
-            active_port = snapshot.get("resolved_port") or active.get("port")
-            endpoint = "{}:{}".format(active["address"], active_port) if active_port else active["address"]
-            self.active.setText("{} · {}".format(endpoint, active["name"]))
-        else:
-            self.active.setText("—")
+        self.active.setText(active_summary(snapshot))
         obstacle = connection_obstacle(snapshot)
         self.warning_text.setText(obstacle or "")
         self.warning.setVisible(bool(obstacle))
         self.action_result.setText(self._action_error or "")
         self.action_result.setVisible(bool(self._action_error))
-        active_settings = None if active is None else {**active, "port": active.get("port")}
-        self.pending.setVisible(bool(snapshot and self._settings() != active_settings))
+        self.pending.setVisible(settings_differ(self._settings(), snapshot))
         self.connection_button.setText("Disconnect" if snapshot else "Connect")
         self.connection_button.setEnabled(not (snapshot and snapshot["busy"]))
 
@@ -120,16 +111,7 @@ class ConnectionPanel(QtWidgets.QDialog):
         try:
             if not self.address.text().strip() or not self.name.text().strip():
                 raise ValueError("Address and instance name are required")
-            raw_port = self.port.text().strip()
-            if not raw_port:
-                port = None
-            else:
-                try:
-                    port = int(raw_port)
-                except ValueError:
-                    raise ValueError("Port must be between 1 and 65535") from None
-                if port < 1 or port > 65535:
-                    raise ValueError("Port must be between 1 and 65535")
+            port = normalize_port(self.port.text(), allow_zero=False)
             self._apply_settings(self.address.text(), port, self.name.text(), self.token.text().strip())
             self._action_error = None
         except Exception as problem:

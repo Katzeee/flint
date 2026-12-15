@@ -110,4 +110,13 @@ impl Runtime {
             result => result,
         }
     }
+
+    /// Returns the running backend's published Bridge port, or [`super::DEFAULT_BRIDGE_PORT`] when absent/unreadable.
+    pub fn bridge_port(&self) -> u16 {
+        self.endpoints()
+            .ok()
+            .flatten()
+            .map(|endpoints| endpoints.bridge)
+            .unwrap_or(super::DEFAULT_BRIDGE_PORT)
+    }
 }

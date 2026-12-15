@@ -5,6 +5,7 @@ from pathlib import Path
 
 import hou
 from flint_bridge import BridgeCreationError
+from flint_bridge.connection.settings import normalize_port
 from flint_bridge.houdini import manager
 
 _dialog = None
@@ -18,8 +19,7 @@ def settings():
     path = _settings_path()
     saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     values = {"address": "127.0.0.1", "port": None, "name": "Houdini", "token": "", **saved}
-    port = values["port"]
-    values["port"] = int(port) if port not in (None, "", 0) else None
+    values["port"] = normalize_port(values["port"])
     return values
 
 

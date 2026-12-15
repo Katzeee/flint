@@ -474,31 +474,3 @@ fn a_refused_registration_reports_the_backend_reason() {
     );
     drop(core);
 }
-
-#[test]
-fn omitted_port_is_accepted_and_resolves_a_port_at_runtime() {
-    let options = serde_json::from_value(json!({
-        "host": "custom-editor",
-        "runtime_version": "test",
-        "settings": {"address": "127.0.0.1", "name": "default-port"}
-    }))
-    .unwrap();
-    let fake = Fake::new();
-    let scope = TestScope::new();
-    let core = Core {
-        pointer: Box::into_raw(Box::new(
-            BridgeCore::new_for_test(
-                options,
-                OwnedExecutionBinding::new(fake.execution_binding()),
-                scope.name(),
-            )
-            .unwrap(),
-        )),
-        fake,
-        scope: Some(scope),
-    };
-    wait_until(|| core.status().get("resolved_port").is_some());
-    let status = core.status();
-    assert!(status["settings"].get("port").is_none());
-    assert!(status["resolved_port"].as_u64().is_some_and(|port| port > 0));
-}

@@ -1,6 +1,6 @@
 use crate::store::Store;
 use anyhow::{Context, Result};
-use flint_contracts::config::{Config, Runtime, RuntimeEndpoints};
+use flint_contracts::config::{BridgeListen, Config, Runtime, RuntimeEndpoints, StateDir};
 use flint_contracts::lock::FileLock;
 use flint_contracts::protocol::timing::HEARTBEAT_IDLE_TIMEOUT;
 use flint_contracts::protocol::{envelope::Payload, *};
@@ -63,8 +63,9 @@ impl From<BackendBusy> for Failure {
 }
 
 struct Shared {
-    config: Config,
     bound_bridge: SocketAddr,
+    timeout: Duration,
+    state_dir: StateDir,
     state: Mutex<State>,
     store: Store,
     shell: LocalShell,
@@ -128,27 +129,29 @@ async fn listen(endpoint: SocketAddr) -> Result<TcpListener> {
         .with_context(|| format!("cannot listen on {endpoint}"))
 }
 
-async fn bind_bridge(preferred: SocketAddr, allow_fallback: bool) -> Result<TcpListener> {
-    match TcpListener::bind(preferred).await {
-        Ok(listener) => Ok(listener),
-        Err(error)
-            if allow_fallback
-                && preferred.port() != 0
-                && matches!(error.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) =>
-        {
-            let fallback = SocketAddr::new(preferred.ip(), 0);
-            let listener = TcpListener::bind(fallback)
-                .await
-                .with_context(|| format!("cannot listen on {preferred} or fallback {fallback}"))?;
-            let bound = listener.local_addr()?;
-            eprintln!(
-                "preferred bridge port {} unavailable ({error}); using {}",
-                preferred.port(),
-                bound.port()
-            );
-            Ok(listener)
-        }
-        Err(error) => Err(error).with_context(|| format!("cannot listen on {preferred}")),
+async fn bind_bridge(listen: BridgeListen) -> Result<TcpListener> {
+    match listen {
+        BridgeListen::Exact(endpoint) => self::listen(endpoint).await,
+        BridgeListen::Preferred(preferred) => match TcpListener::bind(preferred).await {
+            Ok(listener) => Ok(listener),
+            Err(error)
+                if preferred.port() != 0
+                    && matches!(error.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) =>
+            {
+                let fallback = SocketAddr::new(preferred.ip(), 0);
+                let listener = TcpListener::bind(fallback)
+                    .await
+                    .with_context(|| format!("cannot listen on {preferred} or fallback {fallback}"))?;
+                let bound = listener.local_addr()?;
+                eprintln!(
+                    "preferred bridge port {} unavailable ({error}); using {}",
+                    preferred.port(),
+                    bound.port()
+                );
+                Ok(listener)
+            }
+            Err(error) => Err(error).with_context(|| format!("cannot listen on {preferred}")),
+        },
     }
 }
 
@@ -177,7 +180,7 @@ impl Backend {
             .ok_or(BindError::Locked)?;
         flint_contracts::config::bridge_token::load_or_create().context("cannot prepare the Bridge token")?;
         let control = listen((Ipv4Addr::LOCALHOST, 0).into()).await?;
-        let bridge = bind_bridge(config.bridge_listen, config.allow_bridge_port_fallback).await?;
+        let bridge = bind_bridge(config.bridge_listen).await?;
         let bound_control = control.local_addr().context("cannot read bound control address")?;
         let bound_bridge = bridge.local_addr().context("cannot read bound bridge address")?;
         let store = Store::open(config.state.workflows()).context("cannot open the workflow store")?;
@@ -191,8 +194,9 @@ impl Backend {
             .context("cannot publish backend endpoints")?;
         let endpoints = PublishedEndpoints(runtime);
         let shared = Shared {
-            config,
             bound_bridge,
+            timeout: config.timeout,
+            state_dir: config.state,
             state: Mutex::new(State::default()),
             store,
             shell,
@@ -248,4 +252,30 @@ impl Backend {
 fn disconnect(backend: &BackendHandle, session_id: &str) {
     let jobs = backend.0.state.lock().unwrap().remove_session(session_id);
     executions::fail_disconnected(jobs);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn preferred_bridge_port_falls_back_when_occupied_and_clears_on_drop() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let occupied_port = occupied.local_addr()?.port();
+        let state = StateDir::new(directory.path().into());
+        let backend = Backend::bind(Config {
+            bridge_listen: BridgeListen::Preferred((Ipv4Addr::LOCALHOST, occupied_port).into()),
+            timeout: Duration::from_secs(5),
+            state: state.clone(),
+        })
+        .await?;
+        let published = state.runtime().endpoints()?.expect("published endpoints");
+        assert_ne!(published.bridge, occupied_port);
+        assert_eq!(backend.handle().status().bridge_port, u32::from(published.bridge));
+        drop(backend);
+        assert_eq!(state.runtime().endpoints()?, None);
+        drop(occupied);
+        Ok(())
+    }
 }

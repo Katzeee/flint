@@ -261,7 +261,6 @@ pub(super) async fn attach_local(
         .await?
         .map_err(|error| Failure::caused_by(FailureCode::AttachFailed, error.as_ref()))?;
     let name = name.unwrap_or_else(|| host.to_string());
-    let config = &backend.0.config;
     let target = flint_contracts::config::bridge_target(backend.0.bound_bridge);
     let settings = HostSettings {
         address: target.ip().to_string(),
@@ -269,7 +268,7 @@ pub(super) async fn attach_local(
         name,
         token: String::new(),
     };
-    let state = config.state.clone();
+    let state = backend.0.state_dir.clone();
     blocking(move || attach.inject(pid, &state, settings))
         .await?
         .map_err(|error| {
@@ -278,11 +277,11 @@ pub(super) async fn attach_local(
                 error.context("cannot inject the Bridge").as_ref(),
             )
         })?;
-    let deadline = tokio::time::Instant::now() + config.timeout;
+    let deadline = tokio::time::Instant::now() + backend.0.timeout;
     // A Bridge already in the process keeps its registration until the new settings take
     // effect, so only the injected side's report says whether this attach succeeded.
     loop {
-        match flint_hosts::attach_outcome(&config.state, pid) {
+        match flint_hosts::attach_outcome(&backend.0.state_dir, pid) {
             Some(Ok(())) => break,
             Some(Err(reason)) => return Err(Failure::with_message(FailureCode::AttachFailed, reason)),
             None if tokio::time::Instant::now() >= deadline => return Err(Failure::new(FailureCode::AttachTimeout)),

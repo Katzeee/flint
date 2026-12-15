@@ -3,6 +3,7 @@
 from pymxs import runtime as rt
 from pathlib import Path
 from flint_bridge import BridgeCreationError
+from flint_bridge.connection.settings import normalize_port
 from flint_bridge.max import manager
 
 _SECTION = "Flint Bridge"
@@ -20,8 +21,7 @@ def settings():
     for field, default in _DEFAULTS.items():
         value = str(rt.getINISetting(_ini(), _SECTION, _KEYS[field]))
         values[field] = value if value else default
-    port = values["port"]
-    values["port"] = int(port) if port not in (None, "", "0", 0) else None
+    values["port"] = normalize_port(values["port"])
     return values
 
 

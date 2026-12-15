@@ -91,7 +91,7 @@ test("desktop navigation preserves connection identity and asynchronous selectio
           ready: true,
           pid: 4312,
           bridge_addresses: [{ interface: "", address: "127.0.0.1" }],
-          bridge_port: 26321,
+          bridge_port: 6321,
         },
         apps: [window.__mayaApp],
       };
@@ -424,7 +424,7 @@ test("backend controls recover from refusal and preserve pending work across nav
         ready: true,
         pid: 4312,
         bridge_addresses: [{ interface: "Ethernet", address: "192.168.1.20" }],
-        bridge_port: 31234,
+        bridge_port: 6321,
       };
       window.__mockSnapshot = { backend: null, apps: [] };
       window.__mockInvoke = async (command, args) => {
@@ -471,7 +471,6 @@ test("backend controls recover from refusal and preserve pending work across nav
     await page.getByText("No applications running", { exact: true }).waitFor();
     await page.getByRole("link", { name: "Settings", exact: true }).click();
 
-    await page.getByText("31234", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Stop", exact: true }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Stop backend", exact: true }).click();
     await page.getByText("executions are still active", { exact: true }).waitFor();

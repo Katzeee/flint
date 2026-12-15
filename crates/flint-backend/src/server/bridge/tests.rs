@@ -1,5 +1,5 @@
 use super::*;
-use flint_contracts::config::{DEFAULT_BRIDGE_PORT, StateDir};
+use flint_contracts::config::StateDir;
 
 async fn connect(backend: &BackendHandle, request: Payload) -> (Wire, tokio::task::JoinHandle<Result<()>>, Payload) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -65,15 +65,10 @@ fn execute(
 async fn stable_instances_share_pids_and_replacement_isolates_old_sessions_and_jobs() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let directory = tempfile::tempdir().unwrap();
-        let bridge_listen = (Ipv4Addr::LOCALHOST, DEFAULT_BRIDGE_PORT).into();
         let backend = BackendHandle(Arc::new(Shared {
-            config: Config {
-                bridge_listen,
-                allow_bridge_port_fallback: false,
-                timeout: Duration::from_secs(5),
-                state: StateDir::new(directory.path().into()),
-            },
-            bound_bridge: bridge_listen,
+            bound_bridge: (Ipv4Addr::LOCALHOST, 0).into(),
+            timeout: Duration::from_secs(5),
+            state_dir: StateDir::new(directory.path().into()),
             state: Mutex::new(State::default()),
             store: Store::open(directory.path().into()).unwrap(),
             shell: LocalShell::new(directory.path().into()),

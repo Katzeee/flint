@@ -23,18 +23,14 @@ impl TestBackend {
         let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let bridge = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let bridge_addr = bridge.local_addr().unwrap();
-        let config = Config {
-            bridge_listen: bridge_addr,
-            allow_bridge_port_fallback: false,
-            timeout: Duration::from_secs(10),
-            state: StateDir::new(dir.path().to_path_buf()),
-        };
-        let store = Store::open(config.state.workflows()).unwrap();
-        let shell = LocalShell::new(config.state.root().to_path_buf());
+        let state_dir = StateDir::new(dir.path().to_path_buf());
+        let store = Store::open(state_dir.workflows()).unwrap();
+        let shell = LocalShell::new(state_dir.root().to_path_buf());
         let peers = PeerManager::with_timings(timings).unwrap();
         let shared = Arc::new(Shared {
-            config,
             bound_bridge: bridge_addr,
+            timeout: Duration::from_secs(10),
+            state_dir,
             state: Mutex::new(State::default()),
             store,
             shell,

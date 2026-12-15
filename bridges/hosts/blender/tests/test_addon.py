@@ -50,10 +50,16 @@ def load_addon(monkeypatch, connect):
     monkeypatch.setitem(sys.modules, "bpy", bpy)
     monkeypatch.setitem(sys.modules, "bpy.props", props)
     monkeypatch.setitem(sys.modules, "flint_blender", addon)
+    from flint_bridge.connection import settings as bridge_settings
+
     platform = ModuleType("flint_blender.flint_bridge")
     platform.__path__ = []
     platform.BridgeCreationError = BridgeCreationError
+    connection = ModuleType("flint_blender.flint_bridge.connection")
+    connection.__path__ = []
     monkeypatch.setitem(sys.modules, "flint_blender.flint_bridge", platform)
+    monkeypatch.setitem(sys.modules, "flint_blender.flint_bridge.connection", connection)
+    monkeypatch.setitem(sys.modules, "flint_blender.flint_bridge.connection.settings", bridge_settings)
     monkeypatch.setitem(sys.modules, "flint_blender.flint_bridge.blender", SimpleNamespace(manager=manager))
     spec.loader.exec_module(addon)
     return addon, bpy, events, preferences, draft, registered

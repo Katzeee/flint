@@ -15,12 +15,18 @@ use std::{
 /// Single source of truth for Flint's default Bridge listen port.
 pub const DEFAULT_BRIDGE_PORT: u16 = 26321;
 
+/// How the backend binds its Bridge listener; the control listener always binds loopback port 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeListen {
+    /// Bind the preferred address, falling back to an OS-assigned port on the same IP if unavailable.
+    Preferred(SocketAddr),
+    /// Bind this exact address (or an OS-assigned port when port is 0) without fallback.
+    Exact(SocketAddr),
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Preferred Bridge listen address. The control listener always binds loopback port 0.
-    pub bridge_listen: SocketAddr,
-    /// When true, binding the preferred Bridge port falls back to an OS-assigned port if unavailable.
-    pub allow_bridge_port_fallback: bool,
+    pub bridge_listen: BridgeListen,
     pub timeout: Duration,
     pub state: StateDir,
 }
@@ -28,20 +34,15 @@ pub struct Config {
 impl Config {
     pub fn load() -> Result<Self> {
         #[cfg(not(feature = "test-runtime"))]
-        let (root, bridge_listen, allow_bridge_port_fallback) = (
+        let (root, bridge_listen) = (
             user_directory()?,
-            (Ipv4Addr::UNSPECIFIED, DEFAULT_BRIDGE_PORT).into(),
-            true,
+            BridgeListen::Preferred((Ipv4Addr::UNSPECIFIED, DEFAULT_BRIDGE_PORT).into()),
         );
         #[cfg(feature = "test-runtime")]
-        let (root, bridge_listen, allow_bridge_port_fallback) = {
-            let (root, bridge_listen) = test_runtime()?;
-            (root, bridge_listen, false)
-        };
+        let (root, bridge_listen) = test_runtime()?;
 
         Ok(Self {
             bridge_listen,
-            allow_bridge_port_fallback,
             timeout: Duration::from_secs(30),
             state: StateDir::new(root),
         })
@@ -62,23 +63,12 @@ pub fn bridge_target(listen: SocketAddr) -> SocketAddr {
 pub fn local_bridge_port() -> u16 {
     user_directory()
         .ok()
-        .map(StateDir::new)
-        .map(|state| local_bridge_port_in(&state))
-        .unwrap_or(DEFAULT_BRIDGE_PORT)
-}
-
-fn local_bridge_port_in(state: &StateDir) -> u16 {
-    state
-        .runtime()
-        .endpoints()
-        .ok()
-        .flatten()
-        .map(|endpoints| endpoints.bridge)
+        .map(|root| StateDir::new(root).runtime().bridge_port())
         .unwrap_or(DEFAULT_BRIDGE_PORT)
 }
 
 #[cfg(feature = "test-runtime")]
-fn test_runtime() -> Result<(PathBuf, SocketAddr)> {
+fn test_runtime() -> Result<(PathBuf, BridgeListen)> {
     let root = PathBuf::from(std::env::var_os("FLINT_TEST_ROOT").context("test build requires FLINT_TEST_ROOT")?);
     anyhow::ensure!(
         root.is_absolute() && root.is_dir(),
@@ -92,7 +82,7 @@ fn test_runtime() -> Result<(PathBuf, SocketAddr)> {
         "invalid isolated test port: FLINT_TEST_BRIDGE_PORT"
     );
     // Isolated runtimes stay on loopback: no firewall prompt and no exposure to the network.
-    Ok((root, (Ipv4Addr::LOCALHOST, bridge_port).into()))
+    Ok((root, BridgeListen::Exact((Ipv4Addr::LOCALHOST, bridge_port).into())))
 }
 
 fn user_directory() -> io::Result<PathBuf> {

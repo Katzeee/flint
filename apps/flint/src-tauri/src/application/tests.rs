@@ -1,14 +1,13 @@
 use super::*;
 use anyhow::Result;
 use flint_backend::store::Store;
-use flint_contracts::config::{RuntimeEndpoints, StateDir};
+use flint_contracts::config::{BridgeListen, RuntimeEndpoints, StateDir};
 use std::{net::Ipv4Addr, path::Path};
 
 fn application(directory: &Path) -> Application {
     Application {
         config: Config {
-            bridge_listen: (Ipv4Addr::LOCALHOST, 0).into(),
-            allow_bridge_port_fallback: false,
+            bridge_listen: BridgeListen::Exact((Ipv4Addr::LOCALHOST, 0).into()),
             timeout: std::time::Duration::from_secs(5),
             state: StateDir::new(directory.into()),
         },
@@ -174,31 +173,5 @@ fn workflow_queries_return_records_and_respect_execution_view() -> Result<()> {
         assert_eq!(api.config.state.runtime().endpoints()?, None);
         Ok::<_, anyhow::Error>(())
     })?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn occupied_bridge_port_falls_back_and_publishes_actual_port() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let occupied = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let occupied_port = occupied.local_addr()?.port();
-    let api = Application {
-        config: Config {
-            bridge_listen: (Ipv4Addr::LOCALHOST, occupied_port).into(),
-            allow_bridge_port_fallback: true,
-            timeout: std::time::Duration::from_secs(5),
-            state: StateDir::new(directory.path().into()),
-        },
-    };
-    let backend = flint_backend::Backend::bind(api.config.clone()).await?;
-    let published = api.config.state.runtime().endpoints()?.expect("published endpoints");
-    assert_ne!(published.bridge, occupied_port);
-    let server = tokio::spawn(backend.run());
-    let status = api.backend_status().await?.expect("running backend");
-    assert_eq!(status.bridge_port, u32::from(published.bridge));
-    api.stop_backend().await?;
-    server.await??;
-    assert_eq!(api.config.state.runtime().endpoints()?, None);
-    drop(occupied);
     Ok(())
 }

@@ -48,8 +48,25 @@ def _draw_note(layout, context, text):
     column.label(text=line)
 
 
+def _saved_settings(preferences):
+    from .flint_bridge.connection.settings import normalize_port
+
+    return {
+        "address": preferences.address,
+        "port": normalize_port(preferences.port),
+        "name": preferences.instance_name,
+        "token": preferences.token,
+    }
+
+
 def _draw_controls(layout, context):
     from .flint_bridge.blender import manager
+    from .flint_bridge.connection.settings import (
+        active_summary,
+        connection_label,
+        connection_obstacle,
+        settings_differ,
+    )
 
     draft = context.window_manager.flint_bridge_draft
     bridge = manager.current()
@@ -57,29 +74,17 @@ def _draw_controls(layout, context):
     label_fraction = 0.42 if context.area.type == "VIEW_3D" else 0.26
     connection = layout.box()
     connection.label(text="Connection")
-    _kv_row(connection, "Status", label_fraction).label(
-        text=snapshot["connection"]["state"].replace("_", " ").title() if snapshot else "Stopped"
-    )
+    _kv_row(connection, "Status", label_fraction).label(text=connection_label(snapshot))
+    _kv_row(connection, "Active settings", label_fraction).label(text=active_summary(snapshot))
     if snapshot:
-        active = snapshot["settings"]
-        active_port = snapshot.get("resolved_port") or active.get("port")
-        endpoint = "{}:{}".format(active["address"], active_port) if active_port else active["address"]
-        _kv_row(connection, "Active settings", label_fraction).label(text="{} · {}".format(endpoint, active["name"]))
-        saved = context.preferences.addons[__name__].preferences
-        if (saved.address, saved.port or None, saved.instance_name, saved.token) != (
-            active["address"],
-            active.get("port"),
-            active["name"],
-            active["token"],
-        ):
+        saved = _saved_settings(context.preferences.addons[__name__].preferences)
+        if settings_differ(saved, snapshot):
             _draw_note(connection, context, "New settings will take effect on the next connection.")
-        obstacle = snapshot["connection"].get("obstacle")
+        obstacle = connection_obstacle(snapshot)
         if obstacle:
             warning = layout.box()
             warning.alert = True
-            warning.label(text=obstacle["message"], icon="ERROR")
-    else:
-        _kv_row(connection, "Active settings", label_fraction).label(text="—")
+            warning.label(text=obstacle, icon="ERROR")
     settings = layout.box()
     settings.label(text="Settings")
     for label, field in (
@@ -136,7 +141,7 @@ class FLINT_OT_connect(bpy.types.Operator):
 
         saved = context.preferences.addons[__name__].preferences
         try:
-            manager.connect(address=saved.address, port=saved.port or None, name=saved.instance_name, token=saved.token)
+            manager.connect(**_saved_settings(saved))
         except (ValueError, RuntimeError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
@@ -198,12 +203,7 @@ def register():
         setattr(draft, field, getattr(preferences, field))
     try:
         try:
-            manager.connect(
-                address=preferences.address,
-                port=preferences.port or None,
-                name=preferences.instance_name,
-                token=preferences.token,
-            )
+            manager.connect(**_saved_settings(preferences))
         except BridgeCreationError as error:
             # The panel stays available so the user can start it with Connect.
             print("Flint Bridge did not start: {}".format(error))

@@ -23,18 +23,21 @@ namespace Flint.Unity
 
         internal static void Connect()
         {
-            var library = NativeLibrary();
-            if (library == null) return;
-            var settings = EditorConnectionSettings.Read();
-            EditorBridge.Connect(library, settings.address, settings.port > 0 ? settings.port : (int?)null, settings.name, settings.token);
+            WithSettings((library, settings) =>
+                EditorBridge.Connect(library, settings.address, settings.EffectivePort, settings.name, settings.token));
         }
 
         private static void Start()
         {
+            WithSettings((library, settings) =>
+                EditorBridge.Start(library, settings.address, settings.EffectivePort, settings.name, settings.token));
+        }
+
+        private static void WithSettings(System.Action<string, EditorConnectionSettings.Values> action)
+        {
             var library = NativeLibrary();
             if (library == null) return;
-            var settings = EditorConnectionSettings.Read();
-            EditorBridge.Start(library, settings.address, settings.port > 0 ? settings.port : (int?)null, settings.name, settings.token);
+            action(library, EditorConnectionSettings.Read());
         }
 
         private static string NativeLibrary()

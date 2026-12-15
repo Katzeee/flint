@@ -20,6 +20,8 @@ namespace Flint.Unity
             public int port;
             public string name;
             public string token;
+
+            internal int? EffectivePort => port > 0 ? port : (int?)null;
         }
 
         internal static Values Read()
@@ -118,13 +120,7 @@ namespace Flint.Unity
                             var state = snapshot?.connection?.state;
                             EditorGUILayout.LabelField("Status", string.IsNullOrEmpty(state) ? "Stopped" :
                                 char.ToUpperInvariant(state[0]) + state.Substring(1).Replace('_', ' '));
-                            var activePort = snapshot != null && snapshot.resolved_port > 0
-                                ? snapshot.resolved_port
-                                : (snapshot != null && snapshot.settings != null ? snapshot.settings.port : 0);
-                            EditorGUILayout.LabelField("Active settings", snapshot == null || snapshot.settings == null
-                                ? "—" : (activePort > 0
-                                    ? snapshot.settings.address + ":" + activePort
-                                    : snapshot.settings.address) + " · " + snapshot.settings.name);
+                            EditorGUILayout.LabelField("Active settings", FormatActive(snapshot));
                             var saved = Read();
                             if (snapshot != null && (saved.address != snapshot.settings.address ||
                                 saved.port != snapshot.settings.port || saved.name != snapshot.settings.name ||
@@ -162,6 +158,14 @@ namespace Flint.Unity
                     }
                 }
                 finally { EditorGUIUtility.labelWidth = labelWidth; }
+            }
+
+            private static string FormatActive(Snapshot snapshot)
+            {
+                if (snapshot == null || snapshot.settings == null) return "—";
+                var port = snapshot.resolved_port > 0 ? snapshot.resolved_port : snapshot.settings.port;
+                var endpoint = port > 0 ? snapshot.settings.address + ":" + port : snapshot.settings.address;
+                return endpoint + " · " + snapshot.settings.name;
             }
 
             private void Apply()

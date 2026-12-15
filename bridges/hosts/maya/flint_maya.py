@@ -3,6 +3,7 @@
 import maya.cmds as cmds
 import maya.utils
 from flint_bridge import BridgeCreationError
+from flint_bridge.connection.settings import normalize_port
 from flint_bridge.maya import manager
 
 _KEYS = {
@@ -20,8 +21,7 @@ def settings():
     values = {}
     for field, (key, default) in _KEYS.items():
         values[field] = cmds.optionVar(query=key) if cmds.optionVar(exists=key) else default
-    port = values["port"]
-    values["port"] = int(port) if port not in (None, "", 0) else None
+    values["port"] = normalize_port(values["port"])
     return values
 
 

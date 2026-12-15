@@ -1,15 +1,15 @@
-use super::{DEFAULT_BRIDGE_PORT, RuntimeEndpoints, StateDir, local_bridge_port_in};
+use super::{DEFAULT_BRIDGE_PORT, RuntimeEndpoints, StateDir};
+use crate::host_settings::HostSettings;
 use std::fs;
 use uuid::Uuid;
 
 #[test]
-fn runtime_endpoints_publish_overwrite_and_clear_without_touching_missing_dirs() {
+fn runtime_endpoints_publish_overwrite_reject_invalid_and_clear() {
     let root = std::env::temp_dir().join(format!("flint-endpoints-{}", Uuid::new_v4().simple()));
-    let state = StateDir::new(root.clone());
-    let runtime = state.runtime();
+    let runtime = StateDir::new(root.clone()).runtime();
 
     assert_eq!(runtime.endpoints().unwrap(), None);
-    assert_eq!(local_bridge_port_in(&state), DEFAULT_BRIDGE_PORT);
+    assert_eq!(runtime.bridge_port(), DEFAULT_BRIDGE_PORT);
     assert!(!root.exists());
 
     let first = RuntimeEndpoints {
@@ -18,7 +18,7 @@ fn runtime_endpoints_publish_overwrite_and_clear_without_touching_missing_dirs()
     };
     runtime.publish_endpoints(first).unwrap();
     assert_eq!(runtime.endpoints().unwrap(), Some(first));
-    assert_eq!(local_bridge_port_in(&state), 31234);
+    assert_eq!(runtime.bridge_port(), 31234);
 
     let second = RuntimeEndpoints {
         control: 40002,
@@ -26,33 +26,38 @@ fn runtime_endpoints_publish_overwrite_and_clear_without_touching_missing_dirs()
     };
     runtime.publish_endpoints(second).unwrap();
     assert_eq!(runtime.endpoints().unwrap(), Some(second));
-    assert_eq!(local_bridge_port_in(&state), 31235);
+    assert_eq!(runtime.bridge_port(), 31235);
+
+    let path = root.join("runtime").join("endpoints.json");
+    for invalid in [
+        r#"{"control":0,"bridge":31235}"#,
+        r#"{"control":40002,"bridge":0}"#,
+        "{",
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert!(runtime.endpoints().is_err(), "{invalid}");
+        assert_eq!(runtime.bridge_port(), DEFAULT_BRIDGE_PORT);
+    }
 
     runtime.clear_endpoints().unwrap();
     assert_eq!(runtime.endpoints().unwrap(), None);
-    assert_eq!(local_bridge_port_in(&state), DEFAULT_BRIDGE_PORT);
+    assert_eq!(runtime.bridge_port(), DEFAULT_BRIDGE_PORT);
     runtime.clear_endpoints().unwrap();
 
     fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
-fn invalid_runtime_endpoints_file_is_rejected_and_local_bridge_port_falls_back() {
-    let root = std::env::temp_dir().join(format!("flint-endpoints-invalid-{}", Uuid::new_v4().simple()));
-    let state = StateDir::new(root.clone());
-    let runtime = state.runtime();
-    fs::create_dir_all(root.join("runtime")).unwrap();
-    let path = root.join("runtime").join("endpoints.json");
+fn host_settings_port_is_optional_and_rejects_explicit_zero() {
+    let local: HostSettings = serde_json::from_str(r#"{"address":"127.0.0.1","name":"Maya"}"#).unwrap();
+    assert!(local.valid());
+    assert_eq!(local.port, None);
+    assert!(!serde_json::to_string(&local).unwrap().contains("\"port\""));
 
-    for invalid in [
-        r#"{"control":0,"bridge":26321}"#,
-        r#"{"control":40001,"bridge":0}"#,
-        "{",
-    ] {
-        fs::write(&path, invalid).unwrap();
-        assert!(runtime.endpoints().is_err(), "{invalid}");
-        assert_eq!(local_bridge_port_in(&state), DEFAULT_BRIDGE_PORT);
-    }
+    let zero: HostSettings = serde_json::from_str(r#"{"address":"127.0.0.1","port":0,"name":"Maya"}"#).unwrap();
+    assert!(!zero.valid());
 
-    fs::remove_dir_all(&root).unwrap();
+    let explicit: HostSettings = serde_json::from_str(r#"{"address":"127.0.0.1","port":12345,"name":"Maya"}"#).unwrap();
+    assert!(explicit.valid());
+    assert_eq!(explicit.port, Some(12345));
 }
