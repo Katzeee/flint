@@ -223,14 +223,12 @@ async fn handle_connect(
                     let conn_gen = next_conn_gen();
                     let prev_channel = peer.channel.take();
                     peer.conn_gen = conn_gen;
-                    peer.handshake_deadline = None;
-                    peer.offline_deadline = None;
                     peer.last_heartbeat = now;
                     if !req.helper_node_name.trim().is_empty() {
                         peer.helper_name = Some(req.helper_node_name.trim().to_string());
                     }
                     peer.remote_address = remote_addr;
-                    // Reserve slot in Connecting until PeerConnected is sent cleanly.
+                    // Preserve handshake/offline deadlines until PeerConnected is sent cleanly.
                     Ok((conn_gen, prev_channel))
                 }
             }
@@ -280,6 +278,8 @@ async fn handle_connect(
             return Ok(());
         }
         peer.channel = Some(channel.clone());
+        peer.handshake_deadline = None;
+        peer.offline_deadline = None;
         peer.pause_revision = peer.pause_revision.max(req.pause_revision);
         peer.state = if req.paused {
             PeerState::Paused
@@ -288,6 +288,8 @@ async fn handle_connect(
         };
         if peer.connected_at.is_none() {
             peer.connected_at = Some(iso_now());
+            // Start idle timer when the session first connects (not at invite creation, and not on reconnects).
+            peer.last_activity = Instant::now();
         }
         peer.last_heartbeat = Instant::now();
         let info = peer.to_info();
@@ -314,15 +316,11 @@ async fn handle_connect(
             Payload::PeerHeartbeat(hb) => {
                 let (ack, pending_execs) = {
                     let mut store = backend.0.peers.store.lock().unwrap();
-                    let PeerStateStore {
-                        outbound,
-                        instance_routes,
-                        ..
-                    } = &mut *store;
+                    let PeerStateStore { outbound, routes, .. } = &mut *store;
                     if let Some(peer) = outbound.get_mut(&peer_id) {
                         if peer.conn_gen == conn_gen {
                             peer.last_heartbeat = Instant::now();
-                            let interrupted = apply_pause_state(peer, instance_routes, hb.paused, hb.pause_revision);
+                            let interrupted = apply_pause_state(peer, routes, hb.paused, hb.pause_revision);
                             (true, interrupted)
                         } else {
                             (false, Vec::new())
@@ -344,18 +342,14 @@ async fn handle_connect(
             Payload::PeerStateUpdate(update) => {
                 let pending_execs = {
                     let mut store = backend.0.peers.store.lock().unwrap();
-                    let PeerStateStore {
-                        outbound,
-                        instance_routes,
-                        ..
-                    } = &mut *store;
+                    let PeerStateStore { outbound, routes, .. } = &mut *store;
                     let Some(peer) = outbound.get_mut(&peer_id) else {
                         break;
                     };
                     if peer.conn_gen != conn_gen {
                         break;
                     }
-                    apply_pause_state(peer, instance_routes, update.paused, update.pause_revision)
+                    apply_pause_state(peer, routes, update.paused, update.pause_revision)
                 };
                 for exec in pending_execs {
                     exec.fail_disconnected();
@@ -489,7 +483,7 @@ async fn handle_connect(
 
 fn apply_pause_state(
     peer: &mut OutboundPeer,
-    instance_routes: &mut HashMap<String, String>,
+    routes: &mut routes::PeerRouteTable,
     paused: bool,
     pause_revision: u64,
 ) -> Vec<PendingPeerRequest> {
@@ -499,8 +493,7 @@ fn apply_pause_state(
     peer.pause_revision = pause_revision;
     if paused && peer.state == PeerState::Connected {
         peer.state = PeerState::Paused;
-        let peer_id = peer.peer_id.clone();
-        instance_routes.retain(|_, owner| owner != &peer_id);
+        routes.clear_peer(&peer.peer_id);
         let exec_ids: Vec<String> = peer
             .pending_rpcs
             .iter()
@@ -621,6 +614,7 @@ pub(crate) async fn list_apps(
     peer_id: &str,
     host: Option<String>,
 ) -> std::result::Result<Vec<App>, Failure> {
+    let is_full_snapshot = host.is_none();
     let (payload, helper_name) = call_peer_unary(
         backend,
         peer_id,
@@ -642,13 +636,12 @@ pub(crate) async fn list_apps(
         app.node_id = peer_id.to_string();
         app.node_name = helper_name.clone();
     }
-    backend
-        .0
-        .peers
-        .store
-        .lock()
-        .unwrap()
-        .update_routes_for_peer(peer_id, &apps);
+    let mut store = backend.0.peers.store.lock().unwrap();
+    if is_full_snapshot {
+        store.replace_routes_for_peer(peer_id, &apps);
+    } else {
+        store.merge_routes_for_peer(peer_id, &apps);
+    }
     Ok(apps)
 }
 
@@ -739,8 +732,8 @@ pub(crate) async fn attach(
             .store
             .lock()
             .unwrap()
-            .instance_routes
-            .insert(app.instance_id.clone(), peer_id.to_string());
+            .routes
+            .insert_single(app.instance_id.clone(), peer_id.to_string());
     }
     Ok(app)
 }

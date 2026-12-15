@@ -2,7 +2,6 @@
 //! or the built-in Node shell, and kept in workflow records on the initiating backend.
 use super::*;
 use crate::store::now;
-use flint_contracts::remote::LOCAL_NODE_ID;
 use state::Job;
 
 #[allow(dead_code)]
@@ -171,30 +170,16 @@ pub(super) fn execute(
     };
     let peer_route = backend.0.peers.peer_route_for_instance(&req.instance_id);
 
-    if let Some(ref target_node) = explicit_node {
-        if target_node != LOCAL_NODE_ID {
-            // Strictly forward to the requested Peer Node; never fall back to local/direct Bridge.
-            return peer::initiator::submit_execution(backend, target_node, req);
+    match peer::routes::resolve_execution_target(
+        &req.instance_id,
+        explicit_node.as_deref(),
+        is_local_shell || has_direct_session,
+        peer_route,
+    )? {
+        peer::routes::ExecutionTarget::Peer(target_peer) => {
+            return peer::initiator::submit_execution(backend, &target_peer, req);
         }
-    } else {
-        let has_local_or_direct = is_local_shell || has_direct_session;
-        match (has_local_or_direct, peer_route) {
-            (true, Some(peer_id)) => {
-                // Same instance is visible via both a local/direct session and a Peer Node:
-                // refuse to guess or silently overwrite/fallback.
-                return Err(Failure::with_message(
-                    FailureCode::InvalidArguments,
-                    format!(
-                        "instance {} is reachable both directly and via remote node {}; pass --node to disambiguate",
-                        req.instance_id, peer_id
-                    ),
-                ));
-            }
-            (false, Some(peer_id)) => {
-                return peer::initiator::submit_execution(backend, &peer_id, req);
-            }
-            _ => {}
-        }
+        peer::routes::ExecutionTarget::Local => {}
     }
 
     // Check target availability before writing a workflow execution record.

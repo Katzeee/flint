@@ -133,39 +133,16 @@ pub(crate) async fn join_session(
 
     // Atomically reserve B's single inbound slot BEFORE any network I/O to prevent concurrent double-join.
     let shutdown = CancellationToken::new();
-    {
-        let mut store = backend.0.peers.store.lock().unwrap();
-        if store.inbound.is_some() {
-            return Err(Failure::new(FailureCode::RemoteSessionConflict));
-        }
-        store.inbound = Some(InboundAssist {
-            peer_id: String::new(),
-            initiator_name: payload.hint.clone().unwrap_or_default(),
-            helper_node_name: helper_node_name.clone(),
-            state: PeerState::Connecting,
-            remote_addr: None,
-            fingerprint: payload.fp.clone(),
-            credential: None,
-            negotiated_capabilities: Vec::new(),
-            local_paused: false,
-            pause_revision: 0,
-            allow_reconnect: false,
-            conn_gen: 0,
-            channel: None,
-            shutdown: shutdown.clone(),
-            active_ops: 0,
-            offline_deadline: None,
-            last_activity: Instant::now(),
-            created_at: iso_now(),
-            connected_at: None,
-            last_activity_iso: None,
-            end_reason: None,
-            cleanup_pending: false,
-        });
-    }
+    let slot_id = backend.0.peers.store.lock().unwrap().reserve_inbound(
+        payload.hint.clone().unwrap_or_default(),
+        helper_node_name.clone(),
+        payload.fp.clone(),
+        shutdown.clone(),
+    )?;
 
     let result = join_inner(
         backend,
+        slot_id,
         payload,
         helper_node_name,
         req.expected_peer_id,
@@ -174,20 +151,15 @@ pub(crate) async fn join_session(
     )
     .await;
     if result.is_err() {
-        let mut store = backend.0.peers.store.lock().unwrap();
-        if store
-            .inbound
-            .as_ref()
-            .is_some_and(|i| i.credential.is_none() && i.state == PeerState::Connecting)
-        {
-            store.inbound = None;
-        }
+        // Release ONLY our own reservation slot on any failure (including Pair-succeeded / Connect-failed).
+        backend.0.peers.store.lock().unwrap().release_inbound_if_slot(slot_id);
     }
     result
 }
 
 async fn join_inner(
     backend: &BackendHandle,
+    slot_id: u64,
     payload: InvitePayload,
     helper_node_name: String,
     expected_peer_id: Option<String>,
@@ -234,7 +206,7 @@ async fn join_inner(
                 peer_id: preflight.peer_id.clone(),
                 peer_protocol_version: PEER_PROTOCOL_VERSION,
                 helper_node_name: helper_node_name.clone(),
-                accepted_capabilities: caps_to_accept,
+                accepted_capabilities: caps_to_accept.clone(),
             }),
         ))
         .await
@@ -255,29 +227,31 @@ async fn join_inner(
     };
     drop(pair_wire);
 
-    // 3. Persist in-memory pairing credentials inside our reserved inbound slot.
-    {
-        let mut store = backend.0.peers.store.lock().unwrap();
-        let Some(inbound) = store.inbound.as_mut() else {
-            return Err(Failure::new(FailureCode::PeerClosed));
-        };
-        inbound.peer_id = pair_resp.peer_id.clone();
-        inbound.initiator_name = preflight.initiator_name.clone();
-        inbound.remote_addr = Some(selected_addr);
-        inbound.credential = Some(pair_resp.peer_credential.clone());
-        inbound.negotiated_capabilities = pair_resp.negotiated_capabilities.clone();
-        inbound.allow_reconnect = true;
-        store.record_activity(
-            "session",
-            &pair_resp.peer_id,
-            "paired",
-            format!("paired with {} ({selected_addr})", preflight.initiator_name),
-        );
+    // Verify Pair response matches the peer_id and capabilities approved during preflight.
+    let mut negotiated_sorted = pair_resp.negotiated_capabilities.clone();
+    negotiated_sorted.sort();
+    negotiated_sorted.dedup();
+    if pair_resp.peer_id != preflight.peer_id || negotiated_sorted != caps_to_accept {
+        return Err(Failure::with_message(
+            FailureCode::IncompatiblePeer,
+            "pair response peer_id or capabilities did not match approved invite",
+        ));
     }
+
+    // 3. Commit in-memory pairing credentials strictly into our own reserved slot.
+    backend.0.peers.store.lock().unwrap().commit_inbound_pair(
+        slot_id,
+        pair_resp.peer_id.clone(),
+        preflight.initiator_name.clone(),
+        selected_addr,
+        pair_resp.peer_credential.clone(),
+        pair_resp.negotiated_capabilities.clone(),
+    )?;
 
     // 4. Perform the first persistent PeerConnect synchronously so `join` returns Connected.
     let (wire, conn_gen) = open_and_authenticate_connection(
         backend,
+        slot_id,
         selected_addr,
         &payload.fp,
         &pair_resp.peer_id,
@@ -293,6 +267,7 @@ async fn join_inner(
         store
             .inbound
             .as_ref()
+            .filter(|i| i.slot_id == slot_id)
             .map(InboundAssist::to_info)
             .ok_or_else(|| Failure::new(FailureCode::PeerClosed))?
     };
@@ -300,7 +275,7 @@ async fn join_inner(
     // 5. Spawn background maintainer loop for heartbeats, incoming RPCs, and 2m backoff reconnect.
     let backend_clone = backend.clone();
     tokio::spawn(async move {
-        maintain_inbound_connection(backend_clone, wire, conn_gen, shutdown).await;
+        maintain_inbound_connection(backend_clone, slot_id, wire, conn_gen, shutdown).await;
     });
 
     Ok(info)
@@ -309,6 +284,7 @@ async fn join_inner(
 #[allow(clippy::too_many_arguments)]
 async fn open_and_authenticate_connection(
     backend: &BackendHandle,
+    slot_id: u64,
     addr: SocketAddr,
     fingerprint: &str,
     peer_id: &str,
@@ -342,23 +318,13 @@ async fn open_and_authenticate_connection(
         Payload::PeerConnected(_) => {
             wire.codec_mut().set_max_frame_bytes(MAX_FRAME_BYTES);
             let conn_gen = next_conn_gen();
-            let mut store = backend.0.peers.store.lock().unwrap();
-            let Some(inbound) = store.inbound.as_mut() else {
-                return Err(Failure::new(FailureCode::PeerClosed));
-            };
-            if !inbound.allow_reconnect || inbound.peer_id != peer_id {
-                return Err(Failure::new(FailureCode::PeerClosed));
-            }
-            inbound.conn_gen = conn_gen;
-            inbound.offline_deadline = None;
-            inbound.state = if inbound.local_paused {
-                PeerState::Paused
-            } else {
-                PeerState::Connected
-            };
-            if inbound.connected_at.is_none() {
-                inbound.connected_at = Some(iso_now());
-            }
+            backend
+                .0
+                .peers
+                .store
+                .lock()
+                .unwrap()
+                .commit_inbound_connect(slot_id, peer_id, conn_gen)?;
             Ok((wire, conn_gen))
         }
         Payload::Failure(failure) => Err(failure),
@@ -371,6 +337,7 @@ async fn open_and_authenticate_connection(
 
 async fn maintain_inbound_connection(
     backend: BackendHandle,
+    slot_id: u64,
     initial_wire: ClientPeerWire,
     initial_gen: u64,
     shutdown: CancellationToken,
@@ -378,14 +345,14 @@ async fn maintain_inbound_connection(
     let mut current = Some((initial_wire, initial_gen));
     loop {
         if let Some((wire, conn_gen)) = current.take() {
-            let ended_explicitly = run_single_inbound_connection(&backend, wire, conn_gen, &shutdown).await;
+            let ended_explicitly = run_single_inbound_connection(&backend, slot_id, wire, conn_gen, &shutdown).await;
             if ended_explicitly || shutdown.is_cancelled() {
                 return;
             }
             // Transition to Offline and immediately kill remote-owned Shell subprocess trees.
             let peer_id = {
                 let mut store = backend.0.peers.store.lock().unwrap();
-                let Some(inbound) = store.inbound.as_mut() else {
+                let Some(inbound) = store.inbound.as_mut().filter(|i| i.slot_id == slot_id) else {
                     return;
                 };
                 if !inbound.allow_reconnect || inbound.conn_gen != conn_gen {
@@ -409,7 +376,7 @@ async fn maintain_inbound_connection(
         loop {
             let reconnect_params = {
                 let store = backend.0.peers.store.lock().unwrap();
-                let Some(inbound) = store.inbound.as_ref() else {
+                let Some(inbound) = store.inbound.as_ref().filter(|i| i.slot_id == slot_id) else {
                     return;
                 };
                 if !inbound.allow_reconnect || inbound.state != PeerState::Offline {
@@ -434,7 +401,7 @@ async fn maintain_inbound_connection(
                 let _ = backend
                     .0
                     .peers
-                    .close_inbound_assist(&backend, "reconnect_timeout")
+                    .close_inbound_assist_slot(&backend, Some(slot_id), "reconnect_timeout")
                     .await;
                 return;
             };
@@ -444,7 +411,10 @@ async fn maintain_inbound_connection(
                 _ = tokio::time::sleep(backoff) => {}
             }
 
-            match open_and_authenticate_connection(&backend, addr, &fp, &peer_id, &cred, &node_name, paused, rev).await
+            match open_and_authenticate_connection(
+                &backend, slot_id, addr, &fp, &peer_id, &cred, &node_name, paused, rev,
+            )
+            .await
             {
                 Ok((wire, conn_gen)) => {
                     backend.0.peers.store.lock().unwrap().record_activity(
@@ -463,7 +433,7 @@ async fn maintain_inbound_connection(
                     let _ = backend
                         .0
                         .peers
-                        .close_inbound_assist(&backend, "revoked_by_initiator")
+                        .close_inbound_assist_slot(&backend, Some(slot_id), "revoked_by_initiator")
                         .await;
                     return;
                 }
@@ -480,6 +450,7 @@ async fn maintain_inbound_connection(
 /// Returns `true` if the session terminated explicitly (no reconnect should be attempted).
 async fn run_single_inbound_connection(
     backend: &BackendHandle,
+    slot_id: u64,
     wire: ClientPeerWire,
     conn_gen: u64,
     shutdown: &CancellationToken,
@@ -551,7 +522,11 @@ async fn run_single_inbound_connection(
                     Payload::PeerGoodbye(bye) => {
                         explicit_end = true;
                         let reason = if bye.reason.is_empty() { "closed_by_initiator" } else { bye.reason.as_str() };
-                        let _ = backend.0.peers.close_inbound_assist(backend, reason).await;
+                        let _ = backend
+                            .0
+                            .peers
+                            .close_inbound_assist_slot(backend, Some(slot_id), reason)
+                            .await;
                         break;
                     }
                     payload => {
@@ -572,7 +547,7 @@ async fn run_single_inbound_connection(
     explicit_end
 }
 
-fn check_inbound_authorization(
+pub(super) fn check_inbound_authorization(
     backend: &BackendHandle,
     conn_gen: u64,
     capability: &str,
@@ -590,6 +565,9 @@ fn check_inbound_authorization(
     }
     if inbound.local_paused || inbound.state == PeerState::Paused {
         return Err(Failure::new(FailureCode::PeerPaused));
+    }
+    if inbound.state != PeerState::Connected {
+        return Err(Failure::new(FailureCode::PeerOffline));
     }
     if !inbound.negotiated_capabilities.iter().any(|c| c == capability) {
         return Err(Failure::with_message(

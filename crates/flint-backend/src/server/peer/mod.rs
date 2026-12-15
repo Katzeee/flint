@@ -4,6 +4,7 @@
 
 pub(super) mod helper;
 pub(super) mod initiator;
+pub(super) mod routes;
 pub(super) mod tls;
 
 use super::*;
@@ -39,9 +40,14 @@ const MAX_ACTIVITY_ENTRIES: usize = 200;
 pub(super) const PEER_OUTPUT_CHUNK_BYTES: usize = 32 * 1024;
 
 static NEXT_CONN_GEN: AtomicU64 = AtomicU64::new(1);
+static NEXT_SLOT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn next_conn_gen() -> u64 {
     NEXT_CONN_GEN.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(super) fn next_slot_id() -> u64 {
+    NEXT_SLOT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Priority-lane outbound channel for a live multiplexed Peer TCP stream.
@@ -194,6 +200,9 @@ impl OutboundPeer {
 
 /// Helper-side (B) single active inbound assistance session.
 pub(super) struct InboundAssist {
+    /// Local monotonic reservation ID preventing stale async join/close callbacks from
+    /// mutating or releasing a newer inbound session.
+    pub(super) slot_id: u64,
     pub(super) peer_id: String,
     pub(super) initiator_name: String,
     pub(super) helper_node_name: String,
@@ -243,8 +252,7 @@ pub(super) struct PeerStateStore {
     pub(super) inbound: Option<InboundAssist>,
     pub(super) recent_ended: VecDeque<PeerSessionInfo>,
     pub(super) inbound_activity: VecDeque<RemoteActivityEntry>,
-    /// Cached `instance_id -> peer_id` for currently Connected outbound peers.
-    pub(super) instance_routes: HashMap<String, String>,
+    pub(self) routes: routes::PeerRouteTable,
 }
 
 impl PeerStateStore {
@@ -274,18 +282,123 @@ impl PeerStateStore {
         }
     }
 
-    pub(super) fn clear_routes_for_peer(&mut self, peer_id: &str) {
-        self.instance_routes.retain(|_, owner| owner != peer_id);
+    pub(super) fn reserve_inbound(
+        &mut self,
+        initiator_hint: String,
+        helper_node_name: String,
+        fingerprint: String,
+        shutdown: CancellationToken,
+    ) -> std::result::Result<u64, Failure> {
+        if self.inbound.is_some() {
+            return Err(Failure::new(FailureCode::RemoteSessionConflict));
+        }
+        let slot_id = next_slot_id();
+        self.inbound = Some(InboundAssist {
+            slot_id,
+            peer_id: String::new(),
+            initiator_name: initiator_hint,
+            helper_node_name,
+            state: PeerState::Connecting,
+            remote_addr: None,
+            fingerprint,
+            credential: None,
+            negotiated_capabilities: Vec::new(),
+            local_paused: false,
+            pause_revision: 0,
+            allow_reconnect: false,
+            conn_gen: 0,
+            channel: None,
+            shutdown,
+            active_ops: 0,
+            offline_deadline: None,
+            last_activity: Instant::now(),
+            created_at: iso_now(),
+            connected_at: None,
+            last_activity_iso: None,
+            end_reason: None,
+            cleanup_pending: false,
+        });
+        Ok(slot_id)
     }
 
-    pub(super) fn update_routes_for_peer(&mut self, peer_id: &str, apps: &[App]) {
-        self.clear_routes_for_peer(peer_id);
-        for app in apps {
-            if app.registration.is_some() {
-                self.instance_routes
-                    .insert(app.instance_id.clone(), peer_id.to_string());
-            }
+    pub(super) fn commit_inbound_pair(
+        &mut self,
+        slot_id: u64,
+        peer_id: String,
+        initiator_name: String,
+        selected_addr: SocketAddr,
+        credential: String,
+        negotiated_capabilities: Vec<String>,
+    ) -> std::result::Result<(), Failure> {
+        let Some(inbound) = self.inbound.as_mut().filter(|i| i.slot_id == slot_id) else {
+            return Err(Failure::new(FailureCode::PeerClosed));
+        };
+        if matches!(inbound.state, PeerState::Closing | PeerState::Ended) {
+            return Err(Failure::new(FailureCode::PeerClosed));
         }
+        inbound.peer_id = peer_id.clone();
+        inbound.initiator_name = initiator_name.clone();
+        inbound.remote_addr = Some(selected_addr);
+        inbound.credential = Some(credential);
+        inbound.negotiated_capabilities = negotiated_capabilities;
+        inbound.allow_reconnect = true;
+        self.record_activity(
+            "session",
+            &peer_id,
+            "paired",
+            format!("paired with {initiator_name} ({selected_addr})"),
+        );
+        Ok(())
+    }
+
+    pub(super) fn commit_inbound_connect(
+        &mut self,
+        slot_id: u64,
+        peer_id: &str,
+        conn_gen: u64,
+    ) -> std::result::Result<(), Failure> {
+        let Some(inbound) = self.inbound.as_mut().filter(|i| i.slot_id == slot_id) else {
+            return Err(Failure::new(FailureCode::PeerClosed));
+        };
+        if !inbound.allow_reconnect || inbound.peer_id != peer_id {
+            return Err(Failure::new(FailureCode::PeerClosed));
+        }
+        inbound.conn_gen = conn_gen;
+        inbound.offline_deadline = None;
+        inbound.state = if inbound.local_paused {
+            PeerState::Paused
+        } else {
+            PeerState::Connected
+        };
+        if inbound.connected_at.is_none() {
+            inbound.connected_at = Some(iso_now());
+            // Start idle clock on first connect (not on reconnects).
+            inbound.last_activity = Instant::now();
+        }
+        Ok(())
+    }
+
+    /// Releases the inbound reservation on Join failure, strictly matching `slot_id`.
+    pub(super) fn release_inbound_if_slot(&mut self, slot_id: u64) {
+        if self
+            .inbound
+            .as_ref()
+            .is_some_and(|i| i.slot_id == slot_id && i.connected_at.is_none())
+        {
+            self.inbound = None;
+        }
+    }
+
+    pub(super) fn clear_routes_for_peer(&mut self, peer_id: &str) {
+        self.routes.clear_peer(peer_id);
+    }
+
+    pub(super) fn replace_routes_for_peer(&mut self, peer_id: &str, apps: &[App]) {
+        self.routes.replace_peer(peer_id, apps);
+    }
+
+    pub(super) fn merge_routes_for_peer(&mut self, peer_id: &str, apps: &[App]) {
+        self.routes.merge_peer(peer_id, apps);
     }
 }
 
@@ -603,7 +716,16 @@ impl PeerManager {
         backend: &BackendHandle,
         reason: &str,
     ) -> std::result::Result<PeerSessionInfo, Failure> {
-        let (peer_id, channel, shutdown) = {
+        self.close_inbound_assist_slot(backend, None, reason).await
+    }
+
+    pub(super) async fn close_inbound_assist_slot(
+        &self,
+        backend: &BackendHandle,
+        expected_slot: Option<u64>,
+        reason: &str,
+    ) -> std::result::Result<PeerSessionInfo, Failure> {
+        let (slot_id, peer_id, channel, shutdown) = {
             let mut store = self.store.lock().unwrap();
             let Some(inbound) = store.inbound.as_mut() else {
                 return Err(Failure::with_message(
@@ -611,6 +733,11 @@ impl PeerManager {
                     "no active inbound remote assistance session",
                 ));
             };
+            if let Some(expected) = expected_slot {
+                if inbound.slot_id != expected {
+                    return Err(Failure::new(FailureCode::PeerClosed));
+                }
+            }
             // Step 1: synchronously revoke credential & block any reconnect or dispatch.
             inbound.state = PeerState::Closing;
             inbound.credential = None;
@@ -620,11 +747,12 @@ impl PeerManager {
             inbound.conn_gen = next_conn_gen();
             inbound.end_reason = Some(reason.to_string());
             inbound.cleanup_pending = true;
+            let slot_id = inbound.slot_id;
             let channel = inbound.channel.take();
             let shutdown = inbound.shutdown.clone();
             let peer_id = inbound.peer_id.clone();
             store.record_activity("session", &peer_id, "closing", format!("ended: {reason}"));
-            (peer_id, channel, shutdown)
+            (slot_id, peer_id, channel, shutdown)
         };
 
         // Step 2: best-effort Goodbye, stop maintainer loop, terminate remote-owned Shell Job Objects.
@@ -637,16 +765,15 @@ impl PeerManager {
 
         let cleanup_ok = backend.0.shell.terminate_owner(&peer_id).is_ok();
         let mut store = self.store.lock().unwrap();
-        if cleanup_ok {
-            if let Some(mut inbound) = store.inbound.take() {
-                inbound.state = PeerState::Ended;
-                inbound.cleanup_pending = false;
-                let info = inbound.to_info();
-                store.record_ended(info.clone());
-                return Ok(info);
-            }
+        if cleanup_ok && store.inbound.as_ref().is_some_and(|i| i.slot_id == slot_id) {
+            let mut inbound = store.inbound.take().unwrap();
+            inbound.state = PeerState::Ended;
+            inbound.cleanup_pending = false;
+            let info = inbound.to_info();
+            store.record_ended(info.clone());
+            return Ok(info);
         }
-        if let Some(inbound) = store.inbound.as_ref() {
+        if let Some(inbound) = store.inbound.as_ref().filter(|i| i.slot_id == slot_id) {
             return Ok(inbound.to_info());
         }
         Ok(PeerSessionInfo {
@@ -664,8 +791,8 @@ impl PeerManager {
         let now = Instant::now();
         let mut outbound_to_close: Vec<(String, &'static str)> = Vec::new();
         let mut outbound_to_offline: Vec<(String, u64)> = Vec::new();
-        let mut inbound_to_close: Option<&'static str> = None;
-        let mut retry_inbound_cleanup: Option<String> = None;
+        let mut inbound_to_close: Option<(u64, &'static str)> = None;
+        let mut retry_inbound_cleanup: Option<(u64, String)> = None;
 
         {
             let store = self.store.lock().unwrap();
@@ -702,18 +829,18 @@ impl PeerManager {
             if let Some(inbound) = store.inbound.as_ref() {
                 match inbound.state {
                     PeerState::Closing if inbound.cleanup_pending => {
-                        retry_inbound_cleanup = Some(inbound.peer_id.clone());
+                        retry_inbound_cleanup = Some((inbound.slot_id, inbound.peer_id.clone()));
                     }
                     PeerState::Offline => {
                         if inbound.offline_deadline.is_some_and(|d| now >= d) {
-                            inbound_to_close = Some("reconnect_timeout");
+                            inbound_to_close = Some((inbound.slot_id, "reconnect_timeout"));
                         }
                     }
                     PeerState::Connected | PeerState::Paused => {
                         if inbound.active_ops == 0
                             && now.duration_since(inbound.last_activity) >= self.timings.idle_timeout
                         {
-                            inbound_to_close = Some("idle_timeout");
+                            inbound_to_close = Some((inbound.slot_id, "idle_timeout"));
                         }
                     }
                     _ => {}
@@ -727,16 +854,16 @@ impl PeerManager {
         for (peer_id, reason) in outbound_to_close {
             let _ = self.close_outbound_peer(&peer_id, reason).await;
         }
-        if let Some(reason) = inbound_to_close {
-            let _ = self.close_inbound_assist(backend, reason).await;
+        if let Some((slot_id, reason)) = inbound_to_close {
+            let _ = self.close_inbound_assist_slot(backend, Some(slot_id), reason).await;
         }
-        if let Some(peer_id) = retry_inbound_cleanup {
+        if let Some((slot_id, peer_id)) = retry_inbound_cleanup {
             if backend.0.shell.terminate_owner(&peer_id).is_ok() {
                 let mut store = self.store.lock().unwrap();
                 if store
                     .inbound
                     .as_ref()
-                    .is_some_and(|i| i.peer_id == peer_id && i.state == PeerState::Closing)
+                    .is_some_and(|i| i.slot_id == slot_id && i.state == PeerState::Closing)
                 {
                     let mut inbound = store.inbound.take().unwrap();
                     inbound.state = PeerState::Ended;
@@ -812,9 +939,9 @@ impl PeerManager {
 
     pub(super) fn peer_route_for_instance(&self, instance_id: &str) -> Option<String> {
         let store = self.store.lock().unwrap();
-        let peer_id = store.instance_routes.get(instance_id)?;
+        let peer_id = store.routes.peer_for(instance_id)?;
         let peer = store.outbound.get(peer_id)?;
-        (peer.state == PeerState::Connected).then(|| peer_id.clone())
+        (peer.state == PeerState::Connected).then(|| peer_id.to_string())
     }
 }
 

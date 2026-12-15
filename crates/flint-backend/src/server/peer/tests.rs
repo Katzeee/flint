@@ -507,3 +507,275 @@ async fn dual_route_instance_requires_explicit_node_and_never_falls_back_after_r
     b.stop().await;
     a.stop().await;
 }
+
+#[tokio::test]
+async fn filtered_list_apps_preserves_existing_peer_routes_and_dual_route_disambiguation() {
+    let a = TestBackend::start(PeerTimings::default()).await;
+    let b = TestBackend::start(PeerTimings::default()).await;
+    let invite = a.handle.0.peers.create_invite(&a.handle, "A".into(), None).unwrap();
+    let _ = helper::join_session(
+        &b.handle,
+        JoinRemoteSessionRequest {
+            invite: invite.invite.clone(),
+            node_name: "B".into(),
+            expected_peer_id: None,
+            accepted_capabilities: vec![],
+        },
+    )
+    .await
+    .unwrap();
+
+    // Full snapshot populates B's shell route.
+    let all_apps = apps::list(&a.handle, None, Some(invite.peer_id.clone())).await.unwrap();
+    let b_shell_id = all_apps
+        .iter()
+        .find(|app| app.host == "shell")
+        .unwrap()
+        .instance_id
+        .clone();
+
+    // Filtered query for another host must NOT erase B's shell route.
+    let filtered = apps::list(&a.handle, Some("maya".into()), Some(invite.peer_id.clone()))
+        .await
+        .unwrap();
+    assert!(filtered.is_empty());
+
+    let wf = a.handle.0.store.create("filtered-route".into(), String::new()).unwrap();
+    let (_id, done) = executions::execute(
+        &a.handle,
+        ExecuteRequest {
+            instance_id: b_shell_id.clone(),
+            workflow_id: wf.clone(),
+            code: "Write-Output 'STILL_ROUTED'".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(done.await.unwrap().status(), ExecutionStatus::Succeeded);
+
+    // With a same-ID direct Bridge present, filtered list must STILL preserve dual-route ambiguity.
+    {
+        let mut state = a.handle.0.state.lock().unwrap();
+        let (sid, _cancel, _) = state.register(RegisterInstance {
+            pid: 8888,
+            name: "DirectDual".into(),
+            host: "maya".into(),
+            instance_id: b_shell_id.clone(),
+            runtime_version: "3.11".into(),
+            bridge_version: "0.1.0".into(),
+            token: String::new(),
+        });
+        let (tx, _rx) = mpsc::channel(4);
+        state.sessions.get_mut(&sid).unwrap().sender = Some(tx);
+    }
+    let _ = apps::list(&a.handle, Some("houdini".into()), Some(invite.peer_id.clone()))
+        .await
+        .unwrap();
+    let ambiguous = executions::execute(
+        &a.handle,
+        ExecuteRequest {
+            instance_id: b_shell_id,
+            workflow_id: wf,
+            code: "Write-Output 'AMBIGUOUS'".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(ambiguous.is(FailureCode::InvalidArguments), "{ambiguous}");
+
+    b.stop().await;
+    a.stop().await;
+}
+
+#[tokio::test]
+async fn pair_succeeded_but_first_connect_failed_releases_helper_slot() {
+    use flint_contracts::{
+        protocol::{PeerPairResponse, PeerPreflightResponse},
+        remote::{InvitePayload, encode_invite, generate_secret_256},
+    };
+
+    // Stand up a fake pinned-TLS initiator that answers Preflight and Pair, then closes the
+    // listener before Connect so the first PeerConnect deterministically fails.
+    let identity = tls::PeerTlsIdentity::generate().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let secret = generate_secret_256().unwrap();
+    let peer_id = "pair-drop-peer".to_string();
+    let invite_uri = encode_invite(&InvitePayload {
+        v: 1,
+        addrs: vec![addr.to_string()],
+        fp: identity.fingerprint().to_string(),
+        secret,
+        hint: Some("DropAfterPair".into()),
+    })
+    .unwrap();
+
+    let fake_server = tokio::spawn(async move {
+        // 1. Preflight
+        let (sock, _) = listener.accept().await.unwrap();
+        let tls = identity.acceptor().accept(sock).await.unwrap();
+        let (mut wire, first) = first_message(tls, Duration::from_secs(5)).await.unwrap();
+        assert!(matches!(first.payload, Some(Payload::PeerPreflightRequest(_))));
+        wire.send(envelope(
+            first.request_id,
+            Payload::PeerPreflightResponse(PeerPreflightResponse {
+                peer_id: peer_id.clone(),
+                initiator_name: "DropAfterPair".into(),
+                initiator_flint_version: "0.1.0".into(),
+                expires_at: "2099-01-01T00:00:00Z".into(),
+                requested_capabilities: default_capabilities(),
+                peer_protocol_version: PEER_PROTOCOL_VERSION,
+            }),
+        ))
+        .await
+        .unwrap();
+        drop(wire);
+
+        // 2. Pair
+        let (sock, _) = listener.accept().await.unwrap();
+        let tls = identity.acceptor().accept(sock).await.unwrap();
+        let (mut wire, first) = first_message(tls, Duration::from_secs(5)).await.unwrap();
+        assert!(matches!(first.payload, Some(Payload::PeerPairRequest(_))));
+        wire.send(envelope(
+            first.request_id,
+            Payload::PeerPairResponse(PeerPairResponse {
+                peer_id,
+                peer_credential: generate_secret_256().unwrap(),
+                negotiated_capabilities: default_capabilities(),
+            }),
+        ))
+        .await
+        .unwrap();
+        drop(wire);
+        // Drop listener before Connect arrives!
+        drop(listener);
+    });
+
+    let b = TestBackend::start(PeerTimings::default()).await;
+    let err = helper::join_session(
+        &b.handle,
+        JoinRemoteSessionRequest {
+            invite: invite_uri,
+            node_name: "B".into(),
+            expected_peer_id: None,
+            accepted_capabilities: vec![],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err.is(FailureCode::ConnectionFailed), "{err}");
+    fake_server.await.unwrap();
+
+    // B's inbound slot MUST be released so a subsequent valid join succeeds without conflict.
+    assert!(b.handle.0.peers.list_peers().inbound.is_none());
+
+    let a = TestBackend::start(PeerTimings::default()).await;
+    let valid_invite = a
+        .handle
+        .0
+        .peers
+        .create_invite(&a.handle, "Valid-A".into(), None)
+        .unwrap();
+    let joined = helper::join_session(
+        &b.handle,
+        JoinRemoteSessionRequest {
+            invite: valid_invite.invite,
+            node_name: "B".into(),
+            expected_peer_id: None,
+            accepted_capabilities: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(joined.state(), PeerState::Connected);
+
+    b.stop().await;
+    a.stop().await;
+}
+
+#[tokio::test]
+async fn idle_timer_starts_at_first_connect_not_invite_creation() {
+    let timings = PeerTimings {
+        invite_ttl: Duration::from_secs(3),
+        handshake_timeout: Duration::from_secs(3),
+        reconnect_window: Duration::from_secs(3),
+        idle_timeout: Duration::from_millis(900),
+    };
+    let a = TestBackend::start(timings).await;
+    let b = TestBackend::start(timings).await;
+
+    let invite = a.handle.0.peers.create_invite(&a.handle, "A".into(), None).unwrap();
+    // Wait longer than idle_timeout BEFORE joining (still well within invite_ttl).
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    let joined = helper::join_session(
+        &b.handle,
+        JoinRemoteSessionRequest {
+            invite: invite.invite,
+            node_name: "B".into(),
+            expected_peer_id: None,
+            accepted_capabilities: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(joined.state(), PeerState::Connected);
+
+    // 450ms after first connect: must still be Connected (not immediately swept as idle).
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert_eq!(
+        a.handle
+            .0
+            .peers
+            .store
+            .lock()
+            .unwrap()
+            .outbound
+            .get(&invite.peer_id)
+            .map(|p| p.state),
+        Some(PeerState::Connected)
+    );
+
+    // After another 700ms (total > 900ms since first connect with no active ops): idle_timeout fires.
+    tokio::time::sleep(Duration::from_millis(750)).await;
+    let peers = a.handle.0.peers.list_peers();
+    assert!(peers.outbound.is_empty());
+    assert_eq!(
+        peers.recent_ended.first().and_then(|p| p.end_reason.as_deref()),
+        Some("idle_timeout")
+    );
+
+    b.stop().await;
+    a.stop().await;
+}
+
+#[tokio::test]
+async fn offline_inbound_session_rejects_authorization() {
+    let a = TestBackend::start(PeerTimings::default()).await;
+    let b = TestBackend::start(PeerTimings::default()).await;
+    let invite = a.handle.0.peers.create_invite(&a.handle, "A".into(), None).unwrap();
+    let _ = helper::join_session(
+        &b.handle,
+        JoinRemoteSessionRequest {
+            invite: invite.invite,
+            node_name: "B".into(),
+            expected_peer_id: None,
+            accepted_capabilities: vec![],
+        },
+    )
+    .await
+    .unwrap();
+
+    let conn_gen = {
+        let mut store = b.handle.0.peers.store.lock().unwrap();
+        let inbound = store.inbound.as_mut().unwrap();
+        inbound.state = PeerState::Offline;
+        inbound.conn_gen
+    };
+
+    let err = helper::check_inbound_authorization(&b.handle, conn_gen, "apps", false).unwrap_err();
+    assert!(err.is(FailureCode::PeerOffline), "{err}");
+
+    b.stop().await;
+    a.stop().await;
+}
