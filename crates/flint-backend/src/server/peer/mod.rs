@@ -22,7 +22,7 @@ use flint_contracts::{
     },
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     net::SocketAddr,
     sync::{
         Mutex,
@@ -198,6 +198,7 @@ pub(super) struct OutboundPeer {
     pub(super) channel: Option<PeerChannel>,
     pub(super) remote_address: Option<String>,
     pub(super) pending_rpcs: HashMap<String, PendingPeerRequest>,
+    pub(super) known_instances: HashSet<String>,
     pub(super) waiters: Vec<oneshot::Sender<std::result::Result<PeerSessionInfo, Failure>>>,
     pub(super) activity: ActivityTracker,
     // Monotonic deadlines (never wall clock).
@@ -326,7 +327,6 @@ pub(super) struct PeerStateStore {
     pub(super) inbound: Option<InboundAssist>,
     pub(super) recent_ended: VecDeque<PeerSessionInfo>,
     pub(super) inbound_activity: VecDeque<RemoteActivityEntry>,
-    pub(self) routes: routes::PeerRouteTable,
 }
 
 impl PeerStateStore {
@@ -561,20 +561,30 @@ impl PeerStateStore {
             .is_some_and(|i| i.conn_gen == conn_gen && !i.local_paused && i.state == PeerState::Connected)
     }
 
-    pub(super) fn insert_route(&mut self, instance_id: String, peer_id: String) {
-        self.routes.insert_single(instance_id, peer_id);
-    }
-
-    pub(super) fn clear_routes_for_peer(&mut self, peer_id: &str) {
-        self.routes.clear_peer(peer_id);
-    }
-
-    pub(super) fn replace_routes_for_peer(&mut self, peer_id: &str, apps: &[App]) {
-        self.routes.replace_peer(peer_id, apps);
-    }
-
-    pub(super) fn merge_routes_for_peer(&mut self, peer_id: &str, apps: &[App]) {
-        self.routes.merge_peer(peer_id, apps);
+    /// Stamps remote node metadata onto returned `App` records and updates `known_instances` on
+    /// the owning `OutboundPeer` (`replace_snapshot = true` only for unfiltered `list_apps`).
+    pub(super) fn observe_remote_apps(
+        &mut self,
+        peer_id: &str,
+        helper_name: &str,
+        apps: &mut [App],
+        replace_snapshot: bool,
+    ) {
+        for app in apps.iter_mut() {
+            app.local = false;
+            app.node_id = peer_id.to_string();
+            app.node_name = helper_name.to_string();
+        }
+        if let Some(peer) = self.outbound.get_mut(peer_id) {
+            if replace_snapshot {
+                peer.known_instances.clear();
+            }
+            for app in apps.iter() {
+                if app.registration.is_some() {
+                    peer.known_instances.insert(app.instance_id.clone());
+                }
+            }
+        }
     }
 }
 
@@ -696,6 +706,7 @@ impl PeerManager {
             channel: None,
             remote_address: None,
             pending_rpcs: HashMap::new(),
+            known_instances: HashSet::new(),
             waiters: Vec::new(),
             activity: ActivityTracker::new(now_mono),
             invite_deadline: now_mono + ttl,
@@ -854,7 +865,6 @@ impl PeerManager {
             let mut info = peer.to_info();
             info.state = PeerState::Ended as i32;
             store.outbound.remove(peer_id);
-            store.clear_routes_for_peer(peer_id);
             store.record_ended(info.clone());
             (info, channel, pending, waiters)
         };
@@ -1106,11 +1116,21 @@ impl PeerManager {
             .collect()
     }
 
-    pub(super) fn peer_route_for_instance(&self, instance_id: &str) -> Option<(String, PeerState)> {
+    pub(super) fn peer_routes_for_instance(&self, instance_id: &str) -> Vec<(String, PeerState)> {
         let store = self.store.lock().unwrap();
-        let peer_id = store.routes.peer_for(instance_id)?;
-        let peer = store.outbound.get(peer_id)?;
-        (!matches!(peer.state, PeerState::Closing | PeerState::Ended)).then(|| (peer_id.to_string(), peer.state))
+        let mut matches: Vec<(String, PeerState)> = store
+            .outbound
+            .values()
+            .filter(|peer| {
+                matches!(
+                    peer.state,
+                    PeerState::Connected | PeerState::Paused | PeerState::Offline
+                ) && peer.known_instances.contains(instance_id)
+            })
+            .map(|peer| (peer.peer_id.clone(), peer.state))
+            .collect();
+        matches.sort_by(|a, b| a.0.cmp(&b.0));
+        matches
     }
 }
 

@@ -139,16 +139,19 @@ pub(crate) async fn join_session(
         shutdown.clone(),
     )?;
 
-    let result = join_inner(
-        backend,
-        slot_id,
-        payload,
-        helper_node_name,
-        req.expected_peer_id,
-        req.accepted_capabilities,
-        shutdown,
-    )
-    .await;
+    let result = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => Err(Failure::new(FailureCode::PeerClosed)),
+        res = join_inner(
+            backend,
+            slot_id,
+            payload,
+            helper_node_name,
+            req.expected_peer_id,
+            req.accepted_capabilities,
+            shutdown.clone(),
+        ) => res,
+    };
     if result.is_err() {
         // Release ONLY our own reservation slot on any failure (including Pair-succeeded / Connect-failed).
         backend.0.peers.store.lock().unwrap().release_inbound_if_slot(slot_id);
@@ -266,7 +269,7 @@ async fn join_inner(
         store
             .inbound
             .as_ref()
-            .filter(|i| i.slot_id == slot_id)
+            .filter(|i| i.slot_id == slot_id && i.allow_reconnect)
             .map(InboundAssist::to_info)
             .ok_or_else(|| Failure::new(FailureCode::PeerClosed))?
     };

@@ -583,17 +583,13 @@ pub(crate) async fn list_apps(
         ));
     };
     let mut apps = resp.apps;
-    for app in &mut apps {
-        app.local = false;
-        app.node_id = peer_id.to_string();
-        app.node_name = helper_name.clone();
-    }
-    let mut store = backend.0.peers.store.lock().unwrap();
-    if is_full_snapshot {
-        store.replace_routes_for_peer(peer_id, &apps);
-    } else {
-        store.merge_routes_for_peer(peer_id, &apps);
-    }
+    backend
+        .0
+        .peers
+        .store
+        .lock()
+        .unwrap()
+        .observe_remote_apps(peer_id, &helper_name, &mut apps, is_full_snapshot);
     Ok(apps)
 }
 
@@ -623,9 +619,12 @@ pub(crate) async fn app_info(
         .info
         .ok_or_else(|| Failure::with_message(FailureCode::InternalError, "missing app info from peer"))?;
     if let Some(app) = info.app.as_mut() {
-        app.local = false;
-        app.node_id = peer_id.to_string();
-        app.node_name = helper_name;
+        backend.0.peers.store.lock().unwrap().observe_remote_apps(
+            peer_id,
+            &helper_name,
+            std::slice::from_mut(app),
+            false,
+        );
     }
     Ok(info)
 }
@@ -674,18 +673,12 @@ pub(crate) async fn attach(
     let mut app = resp
         .app
         .ok_or_else(|| Failure::with_message(FailureCode::InternalError, "missing attached app from peer"))?;
-    app.local = false;
-    app.node_id = peer_id.to_string();
-    app.node_name = helper_name;
-    if app.registration.is_some() {
-        backend
-            .0
-            .peers
-            .store
-            .lock()
-            .unwrap()
-            .insert_route(app.instance_id.clone(), peer_id.to_string());
-    }
+    backend.0.peers.store.lock().unwrap().observe_remote_apps(
+        peer_id,
+        &helper_name,
+        std::slice::from_mut(&mut app),
+        false,
+    );
     Ok(app)
 }
 

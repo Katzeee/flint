@@ -560,7 +560,11 @@ async fn filtered_list_apps_preserves_existing_peer_routes_and_dual_route_disamb
     let filtered = apps::list(&a.handle, Some("maya".into()), Some(invite.peer_id.clone()))
         .await
         .unwrap();
-    assert!(filtered.is_empty());
+    assert!(
+        filtered
+            .iter()
+            .all(|app| app.instance_id != b_shell_id && app.host == "maya")
+    );
 
     let wf = a.handle.0.store.create("filtered-route".into(), String::new()).unwrap();
     let (_id, done) = executions::execute(
@@ -576,6 +580,7 @@ async fn filtered_list_apps_preserves_existing_peer_routes_and_dual_route_disamb
     assert_eq!(done.await.unwrap().status(), ExecutionStatus::Succeeded);
 
     // With a same-ID direct Bridge present, filtered list must STILL preserve dual-route ambiguity.
+    let (tx, mut direct_rx) = mpsc::channel(4);
     {
         let mut state = a.handle.0.state.lock().unwrap();
         let (sid, _cancel, _) = state.register(RegisterInstance {
@@ -587,7 +592,6 @@ async fn filtered_list_apps_preserves_existing_peer_routes_and_dual_route_disamb
             bridge_version: "0.1.0".into(),
             token: String::new(),
         });
-        let (tx, _rx) = mpsc::channel(4);
         state.sessions.get_mut(&sid).unwrap().sender = Some(tx);
     }
     let _ = apps::list(&a.handle, Some("houdini".into()), Some(invite.peer_id.clone()))
@@ -596,14 +600,72 @@ async fn filtered_list_apps_preserves_existing_peer_routes_and_dual_route_disamb
     let ambiguous = executions::execute(
         &a.handle,
         ExecuteRequest {
-            instance_id: b_shell_id,
-            workflow_id: wf,
+            instance_id: b_shell_id.clone(),
+            workflow_id: wf.clone(),
             code: "Write-Output 'AMBIGUOUS'".into(),
             ..Default::default()
         },
     )
     .unwrap_err();
     assert!(ambiguous.is(FailureCode::InvalidArguments), "{ambiguous}");
+    assert!(direct_rx.try_recv().is_err());
+
+    // Pausing Peer B must NOT silently fail over omitted-node exec to the direct Bridge:
+    // omitted --node remains ambiguous, explicit --node <peer> returns PeerPaused, and
+    // explicit --node local targets the direct Bridge.
+    helper::set_paused(&b.handle, true).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while a.handle.0.peers.store.lock().unwrap().outbound[&invite.peer_id].state != PeerState::Paused {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let paused_ambiguous = executions::execute(
+        &a.handle,
+        ExecuteRequest {
+            instance_id: b_shell_id.clone(),
+            workflow_id: wf.clone(),
+            code: "Write-Output 'STILL_AMBIGUOUS'".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(paused_ambiguous.is(FailureCode::InvalidArguments), "{paused_ambiguous}");
+    assert!(direct_rx.try_recv().is_err());
+
+    let paused_explicit_peer = executions::execute(
+        &a.handle,
+        ExecuteRequest {
+            instance_id: b_shell_id.clone(),
+            workflow_id: wf.clone(),
+            code: "Write-Output 'PEER_PAUSED'".into(),
+            node_id: Some(invite.peer_id.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        paused_explicit_peer.is(FailureCode::PeerPaused),
+        "{paused_explicit_peer}"
+    );
+    assert!(direct_rx.try_recv().is_err());
+
+    let _direct_submitted = executions::execute(
+        &a.handle,
+        ExecuteRequest {
+            instance_id: b_shell_id,
+            workflow_id: wf,
+            code: "Write-Output 'DIRECT_ONLY'".into(),
+            node_id: Some(flint_contracts::remote::LOCAL_NODE_ID.into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        direct_rx.try_recv().unwrap().payload,
+        Some(Payload::HostExecuteRequest(_))
+    ));
 
     b.stop().await;
     a.stop().await;
@@ -805,6 +867,115 @@ async fn offline_inbound_session_rejects_authorization() {
         .authorize_inbound(conn_gen, &["apps"], false)
         .unwrap_err();
     assert!(err.is(FailureCode::PeerOffline), "{err}");
+
+    b.stop().await;
+    a.stop().await;
+}
+
+#[tokio::test]
+async fn app_info_discovers_peer_route_for_implicit_execution() {
+    let a = TestBackend::start(PeerTimings::default()).await;
+    let b = TestBackend::start(PeerTimings::default()).await;
+    let invite = a.handle.0.peers.create_invite(&a.handle, "A".into(), None).unwrap();
+    let _ = helper::join_session(
+        &b.handle,
+        JoinRemoteSessionRequest {
+            invite: invite.invite,
+            node_name: "B".into(),
+            expected_peer_id: None,
+            accepted_capabilities: vec![],
+        },
+    )
+    .await
+    .unwrap();
+
+    // Query app_info directly without calling apps::list first.
+    let info = initiator::app_info(&a.handle, &invite.peer_id, b.handle.0.shell.pid(), false)
+        .await
+        .unwrap();
+    let app = info.app.unwrap();
+    assert_eq!(app.node_id, invite.peer_id);
+    assert!(app.registration.unwrap().execution_ready);
+
+    // Omitted --node exec must route immediately via the instance observed by app_info.
+    let wf = a.handle.0.store.create("info-route".into(), String::new()).unwrap();
+    let (_id, done) = executions::execute(
+        &a.handle,
+        ExecuteRequest {
+            instance_id: app.instance_id,
+            workflow_id: wf,
+            code: "Write-Output 'FROM_INFO_ROUTE'".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(done.await.unwrap().status(), ExecutionStatus::Succeeded);
+
+    b.stop().await;
+    a.stop().await;
+}
+
+#[tokio::test]
+async fn leave_during_blocked_preflight_aborts_join_without_consuming_invite() {
+    let a = TestBackend::start(PeerTimings::default()).await;
+    let b = TestBackend::start(PeerTimings::default()).await;
+
+    let gate = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let invite = a.handle.0.peers.create_invite(&a.handle, "A".into(), None).unwrap();
+    let mut decoded = decode_invite(&invite.invite).unwrap();
+    decoded.addrs = vec![gate.local_addr().unwrap().to_string()];
+    let gated_uri = flint_contracts::remote::encode_invite(&decoded).unwrap();
+
+    let b_handle = b.handle.clone();
+    let stalled_join = tokio::spawn(async move {
+        helper::join_session(
+            &b_handle,
+            JoinRemoteSessionRequest {
+                invite: gated_uri,
+                node_name: "B".into(),
+                expected_peer_id: None,
+                accepted_capabilities: vec![],
+            },
+        )
+        .await
+    });
+
+    // Wait until B opens TCP to the stalled endpoint, then Leave on B.
+    let (_held_sock, _) = gate.accept().await.unwrap();
+    b.handle.0.peers.close_inbound_assist(&b.handle, "leave").await.unwrap();
+
+    // Join must abort promptly via shutdown cancellation (not wait for preflight timeout).
+    let join_err = tokio::time::timeout(Duration::from_secs(2), stalled_join)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(join_err.is(FailureCode::PeerClosed), "{join_err}");
+
+    // A's original invite must remain Pending and unconsumed (still inspectable).
+    {
+        let store = a.handle.0.peers.store.lock().unwrap();
+        let peer = &store.outbound[&invite.peer_id];
+        assert_eq!(peer.state, PeerState::Pending);
+        assert!(peer.invite_secret_hash.is_some());
+    }
+    let inspected = helper::inspect_invite(&invite.invite).await.unwrap();
+    assert_eq!(inspected.peer_id, invite.peer_id);
+
+    // B can immediately join another invite cleanly.
+    let fresh = a.handle.0.peers.create_invite(&a.handle, "A2".into(), None).unwrap();
+    let joined = helper::join_session(
+        &b.handle,
+        JoinRemoteSessionRequest {
+            invite: fresh.invite,
+            node_name: "B".into(),
+            expected_peer_id: None,
+            accepted_capabilities: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(joined.state(), PeerState::Connected);
 
     b.stop().await;
     a.stop().await;

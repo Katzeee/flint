@@ -168,13 +168,13 @@ pub(super) fn execute(
         }
         state.session_for_instance(&req.instance_id).is_some()
     };
-    let peer_route = backend.0.peers.peer_route_for_instance(&req.instance_id);
+    let peer_routes = backend.0.peers.peer_routes_for_instance(&req.instance_id);
 
     match peer::routes::resolve_execution_target(
         &req.instance_id,
         explicit_node.as_deref(),
         is_local_shell || has_direct_session,
-        peer_route,
+        &peer_routes,
     )? {
         peer::routes::ExecutionTarget::Peer(target_peer) => {
             return peer::initiator::submit_execution(backend, &target_peer, req);
