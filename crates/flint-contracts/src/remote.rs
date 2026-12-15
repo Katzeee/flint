@@ -10,6 +10,21 @@ use std::{
 };
 
 pub const LOCAL_NODE_ID: &str = "local";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeTarget<'a> {
+    Omitted,
+    Local,
+    Peer(&'a str),
+}
+
+pub fn parse_node_target(node_id: Option<&str>) -> NodeTarget<'_> {
+    match node_id.filter(|n| !n.is_empty()) {
+        None => NodeTarget::Omitted,
+        Some(LOCAL_NODE_ID) => NodeTarget::Local,
+        Some(peer_id) => NodeTarget::Peer(peer_id),
+    }
+}
 pub const PEER_PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_CAPABILITIES: &[&str] = &["apps", "shell", "attach", "preview", "exec"];
 
@@ -197,5 +212,13 @@ mod tests {
         assert!(constant_time_eq(&h1, &h2));
         assert!(!constant_time_eq(&h1, &h3));
         assert!(!constant_time_eq(&[], &[]));
+    }
+
+    #[test]
+    fn node_target_normalizes_empty_and_local() {
+        assert_eq!(parse_node_target(None), NodeTarget::Omitted);
+        assert_eq!(parse_node_target(Some("")), NodeTarget::Omitted);
+        assert_eq!(parse_node_target(Some(LOCAL_NODE_ID)), NodeTarget::Local);
+        assert_eq!(parse_node_target(Some("peer-1")), NodeTarget::Peer("peer-1"));
     }
 }

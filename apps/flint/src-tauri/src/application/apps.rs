@@ -1,6 +1,9 @@
 //! Host applications on the backend's machine.
 use super::{Application, Result};
-use flint_contracts::protocol::{envelope::Payload, *};
+use flint_contracts::{
+    protocol::{envelope::Payload, *},
+    remote::{NodeTarget, parse_node_target},
+};
 use flint_hosts::HostKind;
 
 impl Application {
@@ -27,10 +30,7 @@ impl Application {
     }
 
     pub async fn focus_app(&self, pid: u32, node_id: Option<String>) -> Result<()> {
-        if node_id
-            .as_deref()
-            .is_none_or(|n| n == flint_contracts::remote::LOCAL_NODE_ID)
-        {
+        if !matches!(parse_node_target(node_id.as_deref()), NodeTarget::Peer(_)) {
             if let Some(backend) = self.backend_status().await? {
                 flint_hosts::allow_focus(backend.pid);
             }

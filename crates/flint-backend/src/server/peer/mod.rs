@@ -6,20 +6,6 @@ pub(super) mod helper;
 pub(super) mod initiator;
 pub(super) mod tls;
 
-pub(crate) enum NodeTarget<'a> {
-    Omitted,
-    Local,
-    Peer(&'a str),
-}
-
-pub(crate) fn parse_node_target(node_id: Option<&str>) -> NodeTarget<'_> {
-    match node_id.filter(|n| !n.is_empty()) {
-        None => NodeTarget::Omitted,
-        Some(LOCAL_NODE_ID) => NodeTarget::Local,
-        Some(peer_id) => NodeTarget::Peer(peer_id),
-    }
-}
-
 pub(crate) enum ExecutionTarget {
     Local,
     Peer(String),
@@ -35,8 +21,8 @@ use flint_contracts::{
     },
     remote::{
         GOODBYE_WRITE_TIMEOUT, HANDSHAKE_TIMEOUT, IDLE_TIMEOUT, INVITE_TTL, InvitePayload, LOCAL_NODE_ID,
-        MAX_INVITE_ADDRESSES, RECONNECT_WINDOW, default_capabilities, encode_invite, generate_peer_id,
-        generate_secret_256, hash_secret, is_allowed_peer_ip,
+        MAX_INVITE_ADDRESSES, NodeTarget, RECONNECT_WINDOW, default_capabilities, encode_invite, generate_peer_id,
+        generate_secret_256, hash_secret, is_allowed_peer_ip, parse_node_target,
     },
 };
 use std::{
