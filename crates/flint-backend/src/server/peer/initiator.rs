@@ -505,9 +505,9 @@ async fn call_peer_unary(
     payload: Payload,
     timeout: Duration,
     counts_as_activity: bool,
-) -> std::result::Result<(Payload, String), Failure> {
+) -> std::result::Result<Payload, Failure> {
     let request_id = Uuid::new_v4().simple().to_string();
-    let (channel, helper_name, rx) = {
+    let (channel, rx) = {
         let mut store = backend.0.peers.store.lock().unwrap();
         let Some(peer) = store.outbound.get_mut(peer_id) else {
             return Err(Failure::with_message(
@@ -522,7 +522,7 @@ async fn call_peer_unary(
         if counts_as_activity {
             peer.activity.begin_op();
         }
-        (channel, peer.display_name(), rx)
+        (channel, rx)
     };
 
     if let Err(failure) = channel.send_rpc(envelope(request_id.clone(), payload)).await {
@@ -558,7 +558,7 @@ async fn call_peer_unary(
         }
     }
 
-    response.map(|p| (p, helper_name))
+    response
 }
 
 pub(crate) async fn list_apps(
@@ -567,7 +567,7 @@ pub(crate) async fn list_apps(
     host: Option<String>,
 ) -> std::result::Result<Vec<App>, Failure> {
     let is_full_snapshot = host.is_none();
-    let (payload, helper_name) = call_peer_unary(
+    let payload = call_peer_unary(
         backend,
         peer_id,
         "apps",
@@ -589,7 +589,7 @@ pub(crate) async fn list_apps(
         .store
         .lock()
         .unwrap()
-        .observe_remote_apps(peer_id, &helper_name, &mut apps, is_full_snapshot);
+        .observe_remote_apps(peer_id, &mut apps, is_full_snapshot);
     Ok(apps)
 }
 
@@ -600,7 +600,7 @@ pub(crate) async fn app_info(
     preview: bool,
 ) -> std::result::Result<GetAppInfoResponse, Failure> {
     let cap = if preview { "preview" } else { "apps" };
-    let (payload, helper_name) = call_peer_unary(
+    let payload = call_peer_unary(
         backend,
         peer_id,
         cap,
@@ -619,18 +619,19 @@ pub(crate) async fn app_info(
         .info
         .ok_or_else(|| Failure::with_message(FailureCode::InternalError, "missing app info from peer"))?;
     if let Some(app) = info.app.as_mut() {
-        backend.0.peers.store.lock().unwrap().observe_remote_apps(
-            peer_id,
-            &helper_name,
-            std::slice::from_mut(app),
-            false,
-        );
+        backend
+            .0
+            .peers
+            .store
+            .lock()
+            .unwrap()
+            .observe_remote_apps(peer_id, std::slice::from_mut(app), false);
     }
     Ok(info)
 }
 
 pub(crate) async fn focus_app(backend: &BackendHandle, peer_id: &str, pid: u32) -> std::result::Result<(), Failure> {
-    let (payload, _) = call_peer_unary(
+    let payload = call_peer_unary(
         backend,
         peer_id,
         "apps",
@@ -655,7 +656,7 @@ pub(crate) async fn attach(
     host_kind: Option<String>,
     name: Option<String>,
 ) -> std::result::Result<App, Failure> {
-    let (payload, helper_name) = call_peer_unary(
+    let payload = call_peer_unary(
         backend,
         peer_id,
         "attach",
@@ -673,12 +674,13 @@ pub(crate) async fn attach(
     let mut app = resp
         .app
         .ok_or_else(|| Failure::with_message(FailureCode::InternalError, "missing attached app from peer"))?;
-    backend.0.peers.store.lock().unwrap().observe_remote_apps(
-        peer_id,
-        &helper_name,
-        std::slice::from_mut(&mut app),
-        false,
-    );
+    backend
+        .0
+        .peers
+        .store
+        .lock()
+        .unwrap()
+        .observe_remote_apps(peer_id, std::slice::from_mut(&mut app), false);
     Ok(app)
 }
 

@@ -4,8 +4,26 @@
 
 pub(super) mod helper;
 pub(super) mod initiator;
-pub(super) mod routes;
 pub(super) mod tls;
+
+pub(crate) enum NodeTarget<'a> {
+    Omitted,
+    Local,
+    Peer(&'a str),
+}
+
+pub(crate) fn parse_node_target(node_id: Option<&str>) -> NodeTarget<'_> {
+    match node_id.filter(|n| !n.is_empty()) {
+        None => NodeTarget::Omitted,
+        Some(LOCAL_NODE_ID) => NodeTarget::Local,
+        Some(peer_id) => NodeTarget::Peer(peer_id),
+    }
+}
+
+pub(crate) enum ExecutionTarget {
+    Local,
+    Peer(String),
+}
 
 use super::*;
 use crate::store::now as iso_now;
@@ -446,12 +464,13 @@ impl PeerStateStore {
     }
 
     /// Releases the inbound reservation on Join failure, strictly matching `slot_id`.
+    /// Never takes over a slot already transitioning through `Closing` / `Ended`.
     pub(super) fn release_inbound_if_slot(&mut self, slot_id: u64) {
-        if self
-            .inbound
-            .as_ref()
-            .is_some_and(|i| i.slot_id == slot_id && i.activity.is_first_connect_pending())
-        {
+        if self.inbound.as_ref().is_some_and(|i| {
+            i.slot_id == slot_id
+                && i.activity.is_first_connect_pending()
+                && !matches!(i.state, PeerState::Closing | PeerState::Ended)
+        }) {
             self.inbound = None;
         }
     }
@@ -563,17 +582,22 @@ impl PeerStateStore {
 
     /// Stamps remote node metadata onto returned `App` records and updates `known_instances` on
     /// the owning `OutboundPeer` (`replace_snapshot = true` only for unfiltered `list_apps`).
-    pub(super) fn observe_remote_apps(
-        &mut self,
-        peer_id: &str,
-        helper_name: &str,
-        apps: &mut [App],
-        replace_snapshot: bool,
-    ) {
+    pub(super) fn observe_remote_apps(&mut self, peer_id: &str, apps: &mut [App], replace_snapshot: bool) {
+        let helper_name = self
+            .outbound
+            .get(peer_id)
+            .map(OutboundPeer::display_name)
+            .or_else(|| {
+                self.recent_ended
+                    .iter()
+                    .find(|p| p.peer_id == peer_id)
+                    .map(|p| p.name.clone())
+            })
+            .unwrap_or_default();
         for app in apps.iter_mut() {
             app.local = false;
             app.node_id = peer_id.to_string();
-            app.node_name = helper_name.to_string();
+            app.node_name = helper_name.clone();
         }
         if let Some(peer) = self.outbound.get_mut(peer_id) {
             if replace_snapshot {
@@ -1116,21 +1140,60 @@ impl PeerManager {
             .collect()
     }
 
-    pub(super) fn peer_routes_for_instance(&self, instance_id: &str) -> Vec<(String, PeerState)> {
-        let store = self.store.lock().unwrap();
-        let mut matches: Vec<(String, PeerState)> = store
-            .outbound
-            .values()
-            .filter(|peer| {
-                matches!(
-                    peer.state,
-                    PeerState::Connected | PeerState::Paused | PeerState::Offline
-                ) && peer.known_instances.contains(instance_id)
-            })
-            .map(|peer| (peer.peer_id.clone(), peer.state))
-            .collect();
-        matches.sort_by(|a, b| a.0.cmp(&b.0));
-        matches
+    /// Resolves whether an execution targets the local/direct backend or a specific remote Peer Node.
+    /// Explicit `--node` never falls back across routes. Omitted `--node` rejects ambiguity whenever
+    /// an instance is reachable through more than one active route (direct + active peer, or multiple
+    /// active peers) — including while a peer is transiently `Paused` or `Offline` — and surfaces
+    /// `PeerPaused` / `PeerOffline` when the sole matching peer is paused or offline.
+    pub(crate) fn resolve_execution_target(
+        &self,
+        instance_id: &str,
+        explicit_node: Option<&str>,
+        has_local_or_direct: bool,
+    ) -> std::result::Result<ExecutionTarget, Failure> {
+        match parse_node_target(explicit_node) {
+            NodeTarget::Local => return Ok(ExecutionTarget::Local),
+            NodeTarget::Peer(peer_id) => return Ok(ExecutionTarget::Peer(peer_id.to_string())),
+            NodeTarget::Omitted => {}
+        }
+        let peer_routes = {
+            let store = self.store.lock().unwrap();
+            let mut matches: Vec<(String, PeerState)> = store
+                .outbound
+                .values()
+                .filter(|peer| {
+                    matches!(
+                        peer.state,
+                        PeerState::Connected | PeerState::Paused | PeerState::Offline
+                    ) && peer.known_instances.contains(instance_id)
+                })
+                .map(|peer| (peer.peer_id.clone(), peer.state))
+                .collect();
+            matches.sort_by(|a, b| a.0.cmp(&b.0));
+            matches
+        };
+        match (has_local_or_direct, peer_routes.as_slice()) {
+            (_, []) => Ok(ExecutionTarget::Local),
+            (false, [(peer_id, PeerState::Connected)]) => Ok(ExecutionTarget::Peer(peer_id.clone())),
+            (false, [(_, PeerState::Paused)]) => Err(Failure::new(FailureCode::PeerPaused)),
+            (false, [(_, PeerState::Offline)]) => Err(Failure::new(FailureCode::PeerOffline)),
+            _ => {
+                let peers = peer_routes
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let scope = if has_local_or_direct {
+                    format!("both directly and via remote node(s) {peers}")
+                } else {
+                    format!("via multiple remote nodes ({peers})")
+                };
+                Err(Failure::with_message(
+                    FailureCode::InvalidArguments,
+                    format!("instance {instance_id} is reachable {scope}; pass --node to disambiguate"),
+                ))
+            }
+        }
     }
 }
 

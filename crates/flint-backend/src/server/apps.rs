@@ -133,11 +133,10 @@ pub(super) async fn list(
     host: Option<String>,
     node_id: Option<String>,
 ) -> Result<Vec<App>, Failure> {
-    if let Some(ref target) = node_id {
-        if target == LOCAL_NODE_ID {
-            return list_local_node(backend, host, false).await;
-        }
-        return peer::initiator::list_apps(backend, target, host).await;
+    match peer::parse_node_target(node_id.as_deref()) {
+        peer::NodeTarget::Local => return list_local_node(backend, host, false).await,
+        peer::NodeTarget::Peer(target) => return peer::initiator::list_apps(backend, target, host).await,
+        peer::NodeTarget::Omitted => {}
     }
 
     let peer_ids = backend.0.peers.connected_peer_ids();
@@ -162,10 +161,8 @@ pub(super) async fn list(
 }
 
 pub(super) async fn info(backend: &BackendHandle, request: GetAppInfoRequest) -> Result<GetAppInfoResponse, Failure> {
-    if let Some(ref node_id) = request.node_id {
-        if node_id != LOCAL_NODE_ID {
-            return peer::initiator::app_info(backend, node_id, request.pid, request.preview).await;
-        }
+    if let peer::NodeTarget::Peer(node_id) = peer::parse_node_target(request.node_id.as_deref()) {
+        return peer::initiator::app_info(backend, node_id, request.pid, request.preview).await;
     }
     info_local(backend, request.pid, request.preview).await
 }
@@ -215,10 +212,8 @@ pub(super) async fn info_local(
 }
 
 pub(super) async fn focus(backend: &BackendHandle, request: FocusAppRequest) -> Result<(), Failure> {
-    if let Some(ref node_id) = request.node_id {
-        if node_id != LOCAL_NODE_ID {
-            return peer::initiator::focus_app(backend, node_id, request.pid).await;
-        }
+    if let peer::NodeTarget::Peer(node_id) = peer::parse_node_target(request.node_id.as_deref()) {
+        return peer::initiator::focus_app(backend, node_id, request.pid).await;
     }
     focus_local(request.pid).await
 }
@@ -231,10 +226,8 @@ pub(super) async fn focus_local(pid: u32) -> Result<(), Failure> {
 
 /// Injects the Bridge and answers once it has connected with the requested settings.
 pub(super) async fn attach(backend: &BackendHandle, request: AttachRequest) -> Result<App, Failure> {
-    if let Some(ref node_id) = request.node_id {
-        if node_id != LOCAL_NODE_ID {
-            return peer::initiator::attach(backend, node_id, request.pid, request.host_kind, request.name).await;
-        }
+    if let peer::NodeTarget::Peer(node_id) = peer::parse_node_target(request.node_id.as_deref()) {
+        return peer::initiator::attach(backend, node_id, request.pid, request.host_kind, request.name).await;
     }
     attach_local(backend, request.pid, request.host_kind, request.name).await
 }

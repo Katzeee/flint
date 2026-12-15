@@ -895,6 +895,7 @@ async fn app_info_discovers_peer_route_for_implicit_execution() {
         .unwrap();
     let app = info.app.unwrap();
     assert_eq!(app.node_id, invite.peer_id);
+    assert_eq!(app.node_name, "B");
     assert!(app.registration.unwrap().execution_ready);
 
     // Omitted --node exec must route immediately via the instance observed by app_info.
@@ -902,7 +903,7 @@ async fn app_info_discovers_peer_route_for_implicit_execution() {
     let (_id, done) = executions::execute(
         &a.handle,
         ExecuteRequest {
-            instance_id: app.instance_id,
+            instance_id: app.instance_id.clone(),
             workflow_id: wf,
             code: "Write-Output 'FROM_INFO_ROUTE'".into(),
             ..Default::default()
@@ -910,6 +911,10 @@ async fn app_info_discovers_peer_route_for_implicit_execution() {
     )
     .unwrap();
     assert_eq!(done.await.unwrap().status(), ExecutionStatus::Succeeded);
+
+    // Empty node_id on apps::list must normalize identically to omitted node_id.
+    let via_empty_node = apps::list(&a.handle, None, Some(String::new())).await.unwrap();
+    assert!(via_empty_node.iter().any(|entry| entry.instance_id == app.instance_id));
 
     b.stop().await;
     a.stop().await;

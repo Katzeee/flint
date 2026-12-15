@@ -159,7 +159,6 @@ pub(super) fn execute(
         ));
     }
     // Resolve explicit or implicit route without ever silently failing over across routes.
-    let explicit_node = req.node_id.clone().filter(|n| !n.is_empty());
     let is_local_shell = req.instance_id == backend.0.shell.instance_id();
     let has_direct_session = {
         let state = backend.0.state.lock().unwrap();
@@ -168,18 +167,16 @@ pub(super) fn execute(
         }
         state.session_for_instance(&req.instance_id).is_some()
     };
-    let peer_routes = backend.0.peers.peer_routes_for_instance(&req.instance_id);
 
-    match peer::routes::resolve_execution_target(
+    match backend.0.peers.resolve_execution_target(
         &req.instance_id,
-        explicit_node.as_deref(),
+        req.node_id.as_deref(),
         is_local_shell || has_direct_session,
-        &peer_routes,
     )? {
-        peer::routes::ExecutionTarget::Peer(target_peer) => {
+        peer::ExecutionTarget::Peer(target_peer) => {
             return peer::initiator::submit_execution(backend, &target_peer, req);
         }
-        peer::routes::ExecutionTarget::Local => {}
+        peer::ExecutionTarget::Local => {}
     }
 
     // Check target availability before writing a workflow execution record.
