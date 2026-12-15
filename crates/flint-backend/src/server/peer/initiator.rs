@@ -1,4 +1,4 @@
-//! Initiator-side (A) TLS 1.3 Peer handler on port 6321 and A -> B multiplexed RPC forwarding.
+//! Initiator-side (A) TLS 1.3 Peer handler on the Bridge port and A -> B multiplexed RPC forwarding.
 
 use super::*;
 use flint_contracts::{
@@ -24,7 +24,7 @@ async fn send_failure(wire: &mut PeerWire, request_id: String, failure: Failure)
     Ok(())
 }
 
-/// Handles an incoming TLS 1.3 Peer connection on port 6321.
+/// Handles an incoming TLS 1.3 Peer connection on the Bridge port.
 pub(crate) async fn handle_tls_connection(backend: BackendHandle, socket: TcpStream) -> Result<()> {
     let remote_addr = socket.peer_addr().ok().map(|a| a.to_string());
     let tls_stream = tokio::time::timeout(PEER_PREAUTH_TIMEOUT, backend.0.peers.tls.acceptor().accept(socket))

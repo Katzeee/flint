@@ -2,7 +2,7 @@ use super::*;
 use flint_contracts::{config::bridge_token, remote::PEER_PREAUTH_TIMEOUT};
 use std::time::Instant;
 
-/// Classifies port 6321 connections before reading frames:
+/// Classifies connections on the Bridge port before reading frames:
 /// - TLS 1.3 ClientHello (`[0x16, 0x03, _]`) -> Peer protocol (pinned TLS 1.3 only).
 /// - Plaintext length-prefixed Protobuf (`first byte 0x00..=0x06`) -> Legacy Bridge only;
 ///   every Peer* payload is strictly rejected on plaintext connections.

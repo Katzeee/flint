@@ -97,9 +97,6 @@ export function Settings({
           >
             Status
           </List.Item>
-          <List.Item trailing={info.data ? <Code>{info.data.control_endpoint}</Code> : pending}>
-            Control endpoint
-          </List.Item>
           <List.Item trailing={info.data?.state_dir ?? pending}>Data directory</List.Item>
         </List.Section>
         <ErrorNotice error={error} />

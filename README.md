@@ -22,6 +22,12 @@ Use `flint --help` or `flint <command> --help` for options. Commands find the lo
 
 Workflow records, runtime locks, logs, and the Bridge token every Bridge registration must present live in flint's local application-data directory. Completed records survive a backend restart.
 
+### Backend ports
+
+Flint listens on TCP port `26321` for Bridges and remote assistance, and falls back to an available OS-assigned port if `26321` is unavailable. Local control uses an ephemeral loopback port published inside Flint's runtime directory.
+
+The desktop, CLI, `flint attach`, remote assistance invites, and local Bridges with no explicit port discover the running backend's active port automatically. **Settings → Remote Bridges** and `flint status` show the running backend's Bridge port for remote connections.
+
 ## Connect an application
 
 Load the appropriate Bridge in the application you want to control. Follow the [Bridge guides](bridges/README.md) for host installation and connection instructions.
@@ -42,7 +48,7 @@ attach starts a Bridge inside the process and prints its apps entry once it conn
 
 ### Connect from another machine
 
-The backend accepts Bridges from other machines on its Bridge port, 6321; only this machine controls it. On first launch, Windows may ask whether to allow flint through the firewall; allow it on networks where remote Bridges should connect. Every registration must present this user's Bridge token, which a Bridge on this machine reads automatically. Settings in the desktop lists this machine's network addresses and the port and copies the token. In the CLI, `flint status` lists the addresses and port, and the token is printed separately:
+The backend accepts Bridges from other machines on its Bridge port. Only this machine controls it. On first launch, Windows may ask whether to allow flint through the firewall. Allow it on networks where remote Bridges should connect. Every registration must present this user's Bridge token, which a Bridge on this machine reads automatically. Settings in the desktop lists this machine's network addresses and the port and copies the token. In the CLI, `flint status` lists the addresses and port. To print the token separately, run
 
 ```text
 flint bridge token --json
@@ -72,7 +78,7 @@ Reuse a workflow ID to group related executions. Query the execution to read rec
 
 Every running backend exposes its own machine as the `local` node with a built-in `shell` host (`flint apps --host shell`) so workflows can run workstation commands even when no DCC is open, sharing the exact same `flint exec` and workflow contract.
 
-Two equal Flint backends on a private LAN can establish a temporary peer remote assistance session over pinned TLS 1.3 (multiplexed on port `6321`; the helper connects outbound and opens no inbound ports):
+Two equal Flint backends on a private LAN can establish a temporary peer remote assistance session over pinned TLS 1.3 on the initiator's Bridge port. The helper connects outbound and opens no inbound ports.
 
 ```text
 # Initiator (A)

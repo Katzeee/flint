@@ -11,6 +11,6 @@ For direct control from Houdini's Python shell:
 ```python
 from flint_bridge.houdini import manager
 
-manager.connect(address="127.0.0.1", port=6321, name="Houdini")
+manager.connect(name="Houdini")
 manager.disconnect()
 ```

@@ -8,7 +8,7 @@ def panel_module(qapp):
     return connection_panel
 
 
-SETTINGS = {"address": "127.0.0.1", "port": 6321, "name": "Maya", "token": ""}
+SETTINGS = {"address": "127.0.0.1", "port": None, "name": "Maya", "token": ""}
 
 
 def retrying(message):
@@ -103,19 +103,20 @@ def test_apply_saves_without_reconnecting_and_connect_uses_saved_settings(panel_
         }
 
     panel = panel_module.ConnectionPanel(lambda: saved, lambda: snapshot["value"], save, connect, disconnect)
-    panel.port.setValue(6330)
+    assert panel.port.text() == ""
+    panel.port.setText("6330")
     panel.refresh()
     assert panel.pending.isHidden()
     assert panel.apply_button.text() == "Apply"
     assert panel.connection_button.text() == "Disconnect"
     panel.apply_button.click()
     assert saved["port"] == 6330
-    assert snapshot["value"]["settings"]["port"] == 6321
+    assert snapshot["value"]["settings"]["port"] is None
     assert starts == []
     assert not panel.pending.isHidden()
 
     # Further edits are drafts; the hint compares saved settings with the connection.
-    panel.port.setValue(6321)
+    panel.port.setText("")
     panel.refresh()
     assert not panel.pending.isHidden()
     panel.connection_button.click()
@@ -131,11 +132,17 @@ def test_apply_saves_without_reconnecting_and_connect_uses_saved_settings(panel_
     assert not panel.apply_button.isHidden()
     assert not panel.connection_button.isHidden()
 
-    # Saving while disconnected does not implicitly connect.
+    # Saving while disconnected does not implicitly connect; blank port clears back to local default.
     panel.connection_button.click()
     panel.token.setText(" remote ")
     panel.apply_button.click()
-    assert saved["port"] == 6321
+    assert saved["port"] is None
     assert saved["token"] == "remote"
     assert snapshot["value"] is None
     assert len(starts) == 1
+
+    # Invalid ports are refused without overwriting saved settings.
+    panel.port.setText("0")
+    panel.apply_button.click()
+    assert "Port" in panel.action_result.text()
+    assert saved["port"] is None

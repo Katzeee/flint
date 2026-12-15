@@ -32,8 +32,8 @@ def load_addon(monkeypatch, connect):
         register_class=lambda klass: registered.__setitem__(registration_key(klass), klass),
         unregister_class=lambda klass: registered.pop(registration_key(klass)),
     )
-    preferences = SimpleNamespace(address="127.0.0.1", port=6321, instance_name="Blender", token="")
-    draft = SimpleNamespace(address="127.0.0.1", port=6321, instance_name="Blender", token="")
+    preferences = SimpleNamespace(address="127.0.0.1", port=0, instance_name="Blender", token="")
+    draft = SimpleNamespace(address="127.0.0.1", port=0, instance_name="Blender", token="")
     bpy.context = SimpleNamespace(
         window_manager=SimpleNamespace(flint_bridge_draft=draft, windows=[]),
         preferences=SimpleNamespace(addons={"flint_blender": SimpleNamespace(preferences=preferences)}),
@@ -93,7 +93,7 @@ def test_a_bridge_that_cannot_start_leaves_the_addon_usable(monkeypatch, capsys)
     assert registered == {}
     assert not hasattr(bpy.types.WindowManager, "flint_bridge_draft")
     assert events == [
-        ("connect", {"address": "127.0.0.1", "port": 6321, "name": "Blender", "token": ""}),
+        ("connect", {"address": "127.0.0.1", "port": None, "name": "Blender", "token": ""}),
         ("connect", {"address": "127.0.0.1", "port": 6330, "name": "Blender", "token": "remote"}),
         ("disconnect",),
     ]

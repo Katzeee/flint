@@ -87,7 +87,9 @@ void flint_step_fail(FlintStep *step, const char *code, const char *message, con
 
 /* Creation options: {"host","runtime_version","settings"}.
  * A host process owns at most one Bridge:
- * create returns null if one already exists. Settings: {"address","port","name"}.
+ * create returns null if one already exists.
+ * Settings: {"address","name"} with optional "port" (absent uses this machine's
+ * Bridge port; 0 is invalid) and optional "token" (empty uses this machine's token).
  * At most one execution is active; another request receives instance_busy. */
 
 #ifdef __cplusplus

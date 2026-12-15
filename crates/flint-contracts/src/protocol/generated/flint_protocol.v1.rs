@@ -1162,7 +1162,7 @@ pub mod envelope {
         GetInboundActivityRequest(super::GetInboundActivityRequest),
         #[prost(message, tag = "55")]
         GetInboundActivityResponse(super::GetInboundActivityResponse),
-        /// Peer-to-peer wire messages (pinned TLS 1.3 on port 6321 only).
+        /// Peer-to-peer wire messages (pinned TLS 1.3 on the Bridge port only).
         #[prost(message, tag = "56")]
         PeerPreflightRequest(super::PeerPreflightRequest),
         #[prost(message, tag = "57")]

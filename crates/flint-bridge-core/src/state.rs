@@ -43,11 +43,14 @@ pub(crate) struct StatusSnapshot<'a> {
     connection: &'a Connection,
     busy: bool,
     settings: &'a HostSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolved_port: Option<u16>,
 }
 
 pub(crate) struct BridgeState {
     instance_id: String,
     settings_snapshot: Arc<SettingsSnapshot>,
+    resolved_port: Option<u16>,
     connection: Connection,
     last_execution_id: u64,
     pub(crate) execution: Option<Execution>,
@@ -57,9 +60,11 @@ pub(crate) struct BridgeState {
 // execution admission: checking a revision and publishing state are indivisible.
 impl BridgeState {
     pub(crate) fn new(instance_id: String, settings_snapshot: Arc<SettingsSnapshot>) -> Self {
+        let resolved_port = settings_snapshot.settings.port;
         Self {
             instance_id,
             settings_snapshot,
+            resolved_port,
             connection: Connection::Connecting,
             last_execution_id: 0,
             execution: None,
@@ -92,6 +97,13 @@ impl BridgeState {
             connection: &self.connection,
             busy: self.busy(),
             settings: &self.settings_snapshot.settings,
+            resolved_port: self.resolved_port,
+        }
+    }
+
+    pub(crate) fn set_resolved_port(&mut self, settings_snapshot: &SettingsSnapshot, port: u16) {
+        if !self.stopped() && self.settings_snapshot.revision == settings_snapshot.revision {
+            self.resolved_port = Some(port);
         }
     }
 
@@ -112,6 +124,7 @@ impl BridgeState {
         if self.settings_snapshot.settings == settings {
             return ApplyResult::Applied;
         }
+        self.resolved_port = settings.port;
         self.settings_snapshot = Arc::new(SettingsSnapshot {
             revision: self.settings_snapshot.revision + 1,
             settings,

@@ -16,7 +16,7 @@ bl_info = {
 
 class FlintBridgeDraft(bpy.types.PropertyGroup):
     address: StringProperty(name="Bridge address", default="127.0.0.1")
-    port: IntProperty(name="Bridge port", default=6321, min=1, max=65535)
+    port: IntProperty(name="Bridge port", default=0, min=0, max=65535, description="0 uses this machine's port")
     instance_name: StringProperty(name="Instance name", default="Blender")
     token: StringProperty(name="Token", default="", subtype="PASSWORD", description="Empty uses this machine's token")
 
@@ -62,13 +62,13 @@ def _draw_controls(layout, context):
     )
     if snapshot:
         active = snapshot["settings"]
-        _kv_row(connection, "Active settings", label_fraction).label(
-            text="{}:{} · {}".format(active["address"], active["port"], active["name"])
-        )
+        active_port = snapshot.get("resolved_port") or active.get("port")
+        endpoint = "{}:{}".format(active["address"], active_port) if active_port else active["address"]
+        _kv_row(connection, "Active settings", label_fraction).label(text="{} · {}".format(endpoint, active["name"]))
         saved = context.preferences.addons[__name__].preferences
-        if (saved.address, saved.port, saved.instance_name, saved.token) != (
+        if (saved.address, saved.port or None, saved.instance_name, saved.token) != (
             active["address"],
-            active["port"],
+            active.get("port"),
             active["name"],
             active["token"],
         ):
@@ -103,7 +103,7 @@ class FlintBridgePreferences(bpy.types.AddonPreferences):
     bl_idname = __name__
 
     address: StringProperty(default="127.0.0.1", options={"HIDDEN"})
-    port: IntProperty(default=6321, min=1, max=65535, options={"HIDDEN"})
+    port: IntProperty(default=0, min=0, max=65535, options={"HIDDEN"})
     instance_name: StringProperty(default="Blender", options={"HIDDEN"})
     token: StringProperty(default="", subtype="PASSWORD", options={"HIDDEN"})
 
@@ -136,7 +136,7 @@ class FLINT_OT_connect(bpy.types.Operator):
 
         saved = context.preferences.addons[__name__].preferences
         try:
-            manager.connect(address=saved.address, port=saved.port, name=saved.instance_name, token=saved.token)
+            manager.connect(address=saved.address, port=saved.port or None, name=saved.instance_name, token=saved.token)
         except (ValueError, RuntimeError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
@@ -200,7 +200,7 @@ def register():
         try:
             manager.connect(
                 address=preferences.address,
-                port=preferences.port,
+                port=preferences.port or None,
                 name=preferences.instance_name,
                 token=preferences.token,
             )

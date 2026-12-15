@@ -28,7 +28,7 @@ impl Fixture {
             revision: 0,
             settings: HostSettings {
                 address: "127.0.0.1".into(),
-                port: 1,
+                port: Some(1),
                 name: "test".into(),
                 token: String::new(),
             },

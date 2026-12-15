@@ -52,7 +52,7 @@ pub fn free_port() -> u16 {
             .local_addr()
             .unwrap()
             .port();
-        if port != 6321 && port != 6322 {
+        if port != flint_contracts::config::DEFAULT_BRIDGE_PORT {
             return port;
         }
     }
@@ -124,7 +124,6 @@ pub fn wait_until(timeout: Duration, mut condition: impl FnMut() -> Result<bool>
 
 pub struct App {
     pub directory: PathBuf,
-    pub control_port: u16,
     pub bridge_port: u16,
     pub binary: PathBuf,
     _temporary: Option<TempDir>,
@@ -148,15 +147,9 @@ impl App {
         Self::at(path)
     }
     fn at(directory: PathBuf) -> Self {
-        let control_port = free_port();
-        let mut bridge_port = free_port();
-        while control_port == bridge_port {
-            bridge_port = free_port();
-        }
         Self {
             directory,
-            control_port,
-            bridge_port,
+            bridge_port: free_port(),
             binary: binary(),
             _temporary: None,
         }
@@ -172,7 +165,6 @@ impl App {
         command
             .current_dir(&self.directory)
             .env("FLINT_TEST_ROOT", &self.directory)
-            .env("FLINT_TEST_CONTROL_PORT", self.control_port.to_string())
             .env("FLINT_TEST_BRIDGE_PORT", self.bridge_port.to_string());
         command
     }
@@ -274,7 +266,10 @@ impl Drop for App {
                 break;
             }
             if Instant::now() >= deadline {
-                let message = format!("Could not cleanly stop isolated backend on port {}", self.control_port);
+                let message = format!(
+                    "Could not cleanly stop isolated backend in {}",
+                    self.directory.display()
+                );
                 if !thread::panicking() {
                     panic!("{message}");
                 }

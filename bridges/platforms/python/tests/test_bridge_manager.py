@@ -45,7 +45,18 @@ def test_another_host_cannot_replace_or_control_the_existing_bridge(integration)
     assert other.current() is None
     assert other.disconnect()
     assert integration.current() is first
-    assert first.port == 6321
+    assert first.port is None
+
+
+def test_default_and_explicit_ports_survive_reconfiguration(integration):
+    bridge = integration.connect(port=31000)
+    assert bridge.port == 31000
+    integration.configure()
+    assert bridge.port is None
+    integration.configure(port=31001)
+    assert bridge.port == 31001
+    assert integration.attach() == bridge.instance_id
+    assert bridge.port is None
 
 
 def test_registration_wait_uses_the_budget_remaining_after_initialization(monkeypatch, integration):

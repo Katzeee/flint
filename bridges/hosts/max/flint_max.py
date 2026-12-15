@@ -6,7 +6,7 @@ from flint_bridge import BridgeCreationError
 from flint_bridge.max import manager
 
 _SECTION = "Flint Bridge"
-_DEFAULTS = {"address": "127.0.0.1", "port": 6321, "name": "3ds Max", "token": ""}
+_DEFAULTS = {"address": "127.0.0.1", "port": None, "name": "3ds Max", "token": ""}
 _KEYS = {"address": "BridgeAddress", "port": "BridgePort", "name": "InstanceName", "token": "BridgeToken"}
 _dialog = None
 
@@ -20,13 +20,14 @@ def settings():
     for field, default in _DEFAULTS.items():
         value = str(rt.getINISetting(_ini(), _SECTION, _KEYS[field]))
         values[field] = value if value else default
-    values["port"] = int(values["port"])
+    port = values["port"]
+    values["port"] = int(port) if port not in (None, "", "0", 0) else None
     return values
 
 
 def apply_settings(address, port, name, token):
-    port = int(port)
-    for field, value in {"address": address, "port": port, "name": name, "token": token}.items():
+    stored_port = "" if port is None else str(int(port))
+    for field, value in {"address": address, "port": stored_port, "name": name, "token": token}.items():
         rt.setINISetting(_ini(), _SECTION, _KEYS[field], str(value))
 
 

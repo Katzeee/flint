@@ -17,12 +17,16 @@ def _settings_path():
 def settings():
     path = _settings_path()
     saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return {"address": "127.0.0.1", "port": 6321, "name": "Houdini", "token": "", **saved}
+    values = {"address": "127.0.0.1", "port": None, "name": "Houdini", "token": "", **saved}
+    port = values["port"]
+    values["port"] = int(port) if port not in (None, "", 0) else None
+    return values
 
 
 def apply_settings(address, port, name, token):
     _settings_path().write_text(
-        json.dumps({"address": address, "port": int(port), "name": name, "token": token}), encoding="utf-8"
+        json.dumps({"address": address, "port": None if port is None else int(port), "name": name, "token": token}),
+        encoding="utf-8",
     )
 
 

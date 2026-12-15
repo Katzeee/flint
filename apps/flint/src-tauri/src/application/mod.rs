@@ -28,7 +28,6 @@ pub type Result<T> = std::result::Result<T, Failure>;
 #[derive(Serialize, specta::Type)]
 pub struct ApplicationInfo {
     pub version: &'static str,
-    pub control_endpoint: String,
     pub state_dir: PathBuf,
 }
 
@@ -45,11 +44,9 @@ impl Application {
     }
 
     pub fn info(&self) -> ApplicationInfo {
-        let config = &self.config;
         ApplicationInfo {
             version: env!("CARGO_PKG_VERSION"),
-            control_endpoint: config.endpoints.control.to_string(),
-            state_dir: config.state.root().to_path_buf(),
+            state_dir: self.config.state.root().to_path_buf(),
         }
     }
 }

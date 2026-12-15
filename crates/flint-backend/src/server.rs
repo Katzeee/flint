@@ -1,12 +1,13 @@
 use crate::store::Store;
 use anyhow::{Context, Result};
-use flint_contracts::config::Config;
+use flint_contracts::config::{Config, Runtime, RuntimeEndpoints};
 use flint_contracts::lock::FileLock;
 use flint_contracts::protocol::timing::HEARTBEAT_IDLE_TIMEOUT;
 use flint_contracts::protocol::{envelope::Payload, *};
 use futures_util::SinkExt;
 use std::{
-    net::{IpAddr, SocketAddr},
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -63,6 +64,7 @@ impl From<BackendBusy> for Failure {
 
 struct Shared {
     config: Config,
+    bound_bridge: SocketAddr,
     state: Mutex<State>,
     store: Store,
     shell: LocalShell,
@@ -77,8 +79,8 @@ impl BackendHandle {
         PingResponse {
             ready: !self.0.state.lock().unwrap().stopping,
             pid: std::process::id(),
-            bridge_addresses: bridge_addresses(self.0.config.endpoints.bridge.ip()),
-            bridge_port: self.0.config.endpoints.bridge.port().into(),
+            bridge_addresses: bridge_addresses(self.0.bound_bridge.ip()),
+            bridge_port: self.0.bound_bridge.port().into(),
         }
     }
     pub fn request_stop(&self) -> Result<(), BackendBusy> {
@@ -126,28 +128,71 @@ async fn listen(endpoint: SocketAddr) -> Result<TcpListener> {
         .with_context(|| format!("cannot listen on {endpoint}"))
 }
 
+async fn bind_bridge(preferred: SocketAddr, allow_fallback: bool) -> Result<TcpListener> {
+    match TcpListener::bind(preferred).await {
+        Ok(listener) => Ok(listener),
+        Err(error)
+            if allow_fallback
+                && preferred.port() != 0
+                && matches!(error.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) =>
+        {
+            let fallback = SocketAddr::new(preferred.ip(), 0);
+            let listener = TcpListener::bind(fallback)
+                .await
+                .with_context(|| format!("cannot listen on {preferred} or fallback {fallback}"))?;
+            let bound = listener.local_addr()?;
+            eprintln!(
+                "preferred bridge port {} unavailable ({error}); using {}",
+                preferred.port(),
+                bound.port()
+            );
+            Ok(listener)
+        }
+        Err(error) => Err(error).with_context(|| format!("cannot listen on {preferred}")),
+    }
+}
+
+struct PublishedEndpoints(Runtime);
+
+impl Drop for PublishedEndpoints {
+    fn drop(&mut self) {
+        let _ = self.0.clear_endpoints();
+    }
+}
+
 pub struct Backend {
     handle: BackendHandle,
     control: TcpListener,
     bridge: TcpListener,
+    // Cleared before `_lease` releases so published endpoints never outlive the lease.
+    _endpoints: PublishedEndpoints,
     _lease: FileLock,
 }
 impl Backend {
     pub async fn bind(config: Config) -> Result<Self, BindError> {
-        let lease = config
-            .state
-            .runtime()
+        let runtime = config.state.runtime();
+        let lease = runtime
             .claim_backend()
             .context("cannot claim the backend runtime")?
             .ok_or(BindError::Locked)?;
         flint_contracts::config::bridge_token::load_or_create().context("cannot prepare the Bridge token")?;
-        let control = listen(config.endpoints.control).await?;
-        let bridge = listen(config.endpoints.bridge).await?;
+        let control = listen((Ipv4Addr::LOCALHOST, 0).into()).await?;
+        let bridge = bind_bridge(config.bridge_listen, config.allow_bridge_port_fallback).await?;
+        let bound_control = control.local_addr().context("cannot read bound control address")?;
+        let bound_bridge = bridge.local_addr().context("cannot read bound bridge address")?;
         let store = Store::open(config.state.workflows()).context("cannot open the workflow store")?;
         let shell = LocalShell::new(config.state.root().to_path_buf());
         let peers = PeerManager::new().context("cannot initialize peer TLS identity")?;
+        runtime
+            .publish_endpoints(RuntimeEndpoints {
+                control: bound_control.port(),
+                bridge: bound_bridge.port(),
+            })
+            .context("cannot publish backend endpoints")?;
+        let endpoints = PublishedEndpoints(runtime);
         let shared = Shared {
             config,
+            bound_bridge,
             state: Mutex::new(State::default()),
             store,
             shell,
@@ -158,6 +203,7 @@ impl Backend {
             handle: BackendHandle(Arc::new(shared)),
             control,
             bridge,
+            _endpoints: endpoints,
             _lease: lease,
         })
     }

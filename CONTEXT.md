@@ -35,7 +35,7 @@ The host-side connector that registers an application with the backend and carri
 _Avoid_: Host application, instance.
 
 **Host settings**:
-The backend address (IP or domain name), port, instance name, and optional Bridge token applied to a Bridge. Creation, reconfiguration, and attach share these settings; a host owns how its settings are persisted. Connection and disconnection are operations, not persisted settings.
+The backend address (IP or domain name), optional port, instance name, and optional Bridge token applied to a Bridge. Creation, reconfiguration, and attach share these settings; a host owns how its settings are persisted. Leaving the port unset uses this machine's Bridge port, and leaving the token empty uses this machine's Bridge token. Connection and disconnection are operations, not persisted settings.
 
 **Bridge token**:
 The per-user secret that every Bridge registration must present; the backend rejects a registration without the exact token, whatever address it comes from. It lives in the user's local data directory and is shared by every backend of that user, including isolated test runtimes. A Bridge whose host settings carry no token presents this machine's token, so only a Bridge on another machine needs it configured.
@@ -125,7 +125,7 @@ _Avoid_: Client without qualification.
 The local IP address and port on which the backend accepts connections. A wildcard listen address is not a connection target: a Bridge on this machine connects through loopback, and one on another machine through one of this machine's network addresses.
 
 **Control endpoint**:
-The backend address and port used by control clients to send commands.
+The loopback address and OS-assigned port on which the running backend accepts local control commands, published inside its runtime directory while the backend lease is held.
 
 **Bridge endpoint**:
 The backend address and port used by Bridges for registration, heartbeat, and execution traffic.
@@ -145,4 +145,4 @@ _Avoid_: Protobuf alone for the complete wire contract.
 A workstation running a Flint backend. Each node provides a built-in system shell execution target (`shell`) alongside host discovery, window inspection/preview, focus, and attach. A backend's own machine is the `local` node; connected remote backends appear as peer nodes keyed by their session `peer_id`.
 
 **Peer session**:
-A temporary, memory-only LAN remote assistance session between two equal Flint backends over pinned TLS 1.3 on port 6321. The initiator issues a one-time invite carrying its ephemeral TLS SPKI fingerprint and secret; the helper verifies the fingerprint before pairing, authorizes once for the session, and proxies its own local node without reconfiguring local DCC Bridges. Sessions support pause/resume, credential-first revocation, idle/reconnect reclamation, and never survive a backend restart.
+A temporary, memory-only LAN remote assistance session between two equal Flint backends over pinned TLS 1.3 on the initiator's Bridge port. The initiator issues a one-time invite carrying its ephemeral TLS SPKI fingerprint and secret. The helper verifies the fingerprint before pairing, authorizes once for the session, and proxies its own local node without reconfiguring local DCC Bridges. Sessions support pause/resume, credential-first revocation, idle/reconnect reclamation, and never survive a backend restart.

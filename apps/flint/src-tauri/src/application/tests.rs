@@ -1,22 +1,26 @@
 use super::*;
 use anyhow::Result;
 use flint_backend::store::Store;
-use flint_contracts::config::{Endpoints, StateDir};
-use std::{net::TcpListener, path::Path};
+use flint_contracts::config::{RuntimeEndpoints, StateDir};
+use std::{net::Ipv4Addr, path::Path};
 
-fn application(directory: &Path) -> Result<Application> {
-    let control = TcpListener::bind(("127.0.0.1", 0))?;
-    let bridge = TcpListener::bind(("127.0.0.1", 0))?;
-    Ok(Application {
+fn application(directory: &Path) -> Application {
+    Application {
         config: Config {
-            endpoints: Endpoints {
-                control: control.local_addr()?,
-                bridge: bridge.local_addr()?,
-            },
+            bridge_listen: (Ipv4Addr::LOCALHOST, 0).into(),
+            allow_bridge_port_fallback: false,
             timeout: std::time::Duration::from_secs(5),
             state: StateDir::new(directory.into()),
         },
-    })
+    }
+}
+
+fn publish_control(api: &Application, port: u16) -> Result<()> {
+    api.config.state.runtime().publish_endpoints(RuntimeEndpoints {
+        control: port,
+        bridge: 1,
+    })?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -26,9 +30,9 @@ async fn execution_wait_outlives_control_deadline() -> Result<()> {
     use std::time::Duration;
 
     let directory = tempfile::tempdir()?;
-    let mut api = application(directory.path())?;
+    let api = application(directory.path());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-    api.config.endpoints.control = listener.local_addr()?;
+    publish_control(&api, listener.local_addr()?.port())?;
     let (finish, released) = tokio::sync::oneshot::channel();
     let (received, request_received) = tokio::sync::oneshot::channel();
     let peer = tokio::spawn(async move {
@@ -69,7 +73,7 @@ async fn execution_wait_outlives_control_deadline() -> Result<()> {
 #[test]
 fn offline_queries_do_not_start_backend() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let api = application(directory.path())?;
+    let api = application(directory.path());
     tokio::runtime::Runtime::new()?.block_on(async {
         let snapshot = api.snapshot().await?;
         assert!(snapshot.backend.is_none());
@@ -99,9 +103,9 @@ fn snapshot_preserves_query_errors_when_backend_disappears() -> Result<()> {
             (Some(Payload::Failure(rejected.clone())), Some(rejected.code.clone())),
         ] {
             let directory = tempfile::tempdir()?;
-            let mut api = application(directory.path())?;
+            let api = application(directory.path());
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-            api.config.endpoints.control = listener.local_addr()?;
+            publish_control(&api, listener.local_addr()?.port())?;
             let peer = async {
                 let mut ping = framed(listener.accept().await?.0);
                 let request = read_envelope(&mut ping).await?;
@@ -150,7 +154,7 @@ fn workflow_queries_return_records_and_respect_execution_view() -> Result<()> {
         entry.set_status(ExecutionStatus::Succeeded);
     })?;
     drop(store);
-    let api = application(directory.path())?;
+    let api = application(directory.path());
     tokio::runtime::Runtime::new()?.block_on(async {
         let backend = flint_backend::Backend::bind(api.config.clone()).await?;
         let server = tokio::spawn(backend.run());
@@ -167,7 +171,34 @@ fn workflow_queries_return_records_and_respect_execution_view() -> Result<()> {
         assert_eq!(details.execs, vec![full]);
         api.stop_backend().await?;
         server.await??;
+        assert_eq!(api.config.state.runtime().endpoints()?, None);
         Ok::<_, anyhow::Error>(())
     })?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn occupied_bridge_port_falls_back_and_publishes_actual_port() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let occupied = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let occupied_port = occupied.local_addr()?.port();
+    let api = Application {
+        config: Config {
+            bridge_listen: (Ipv4Addr::LOCALHOST, occupied_port).into(),
+            allow_bridge_port_fallback: true,
+            timeout: std::time::Duration::from_secs(5),
+            state: StateDir::new(directory.path().into()),
+        },
+    };
+    let backend = flint_backend::Backend::bind(api.config.clone()).await?;
+    let published = api.config.state.runtime().endpoints()?.expect("published endpoints");
+    assert_ne!(published.bridge, occupied_port);
+    let server = tokio::spawn(backend.run());
+    let status = api.backend_status().await?.expect("running backend");
+    assert_eq!(status.bridge_port, u32::from(published.bridge));
+    api.stop_backend().await?;
+    server.await??;
+    assert_eq!(api.config.state.runtime().endpoints()?, None);
+    drop(occupied);
     Ok(())
 }

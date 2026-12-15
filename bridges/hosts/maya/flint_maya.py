@@ -7,7 +7,7 @@ from flint_bridge.maya import manager
 
 _KEYS = {
     "address": ("flint_bridge_address", "127.0.0.1"),
-    "port": ("flint_bridge_port", 6321),
+    "port": ("flint_bridge_port", None),
     "name": ("flint_instance_name", "Maya"),
     "token": ("flint_bridge_token", ""),
 }
@@ -20,15 +20,19 @@ def settings():
     values = {}
     for field, (key, default) in _KEYS.items():
         values[field] = cmds.optionVar(query=key) if cmds.optionVar(exists=key) else default
-    values["port"] = int(values["port"])
+    port = values["port"]
+    values["port"] = int(port) if port not in (None, "", 0) else None
     return values
 
 
 def apply_settings(address, port, name, token):
     """Persist settings for the next connection."""
-    port = int(port)
     cmds.optionVar(stringValue=(_KEYS["address"][0], address))
-    cmds.optionVar(intValue=(_KEYS["port"][0], port))
+    if port is None:
+        if cmds.optionVar(exists=_KEYS["port"][0]):
+            cmds.optionVar(remove=_KEYS["port"][0])
+    else:
+        cmds.optionVar(intValue=(_KEYS["port"][0], int(port)))
     cmds.optionVar(stringValue=(_KEYS["name"][0], name))
     cmds.optionVar(stringValue=(_KEYS["token"][0], token))
 

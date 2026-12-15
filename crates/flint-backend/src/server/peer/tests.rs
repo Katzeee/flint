@@ -1,6 +1,6 @@
 use super::*;
 use flint_contracts::{
-    config::{Endpoints, StateDir},
+    config::StateDir,
     protocol::{
         ExecuteRequest, ExecutionStatus, FailureCode, JoinRemoteSessionRequest, PeerPairRequest, PeerPreflightRequest,
         PeerState, RegisterInstance,
@@ -22,13 +22,10 @@ impl TestBackend {
         let dir = tempfile::tempdir().unwrap();
         let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let bridge = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let control_addr = control.local_addr().unwrap();
         let bridge_addr = bridge.local_addr().unwrap();
         let config = Config {
-            endpoints: Endpoints {
-                control: control_addr,
-                bridge: bridge_addr,
-            },
+            bridge_listen: bridge_addr,
+            allow_bridge_port_fallback: false,
             timeout: Duration::from_secs(10),
             state: StateDir::new(dir.path().to_path_buf()),
         };
@@ -37,6 +34,7 @@ impl TestBackend {
         let peers = PeerManager::with_timings(timings).unwrap();
         let shared = Arc::new(Shared {
             config,
+            bound_bridge: bridge_addr,
             state: Mutex::new(State::default()),
             store,
             shell,
@@ -88,7 +86,7 @@ impl TestBackend {
 }
 
 #[tokio::test]
-async fn plaintext_peer_payload_is_strictly_rejected_on_port_6321() {
+async fn plaintext_peer_payload_is_rejected_on_the_bridge_port() {
     let a = TestBackend::start(PeerTimings::default()).await;
     let invite = a.handle.0.peers.create_invite(&a.handle, "A".into(), None).unwrap();
     let payload = decode_invite(&invite.invite).unwrap();

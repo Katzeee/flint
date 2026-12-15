@@ -38,7 +38,7 @@ fn captured(mut file: File) -> Vec<u8> {
 fn loader_hands_the_request_to_the_platform_entry() {
     let settings = HostSettings {
         address: "127.0.0.1".into(),
-        port: 6321,
+        port: Some(12345),
         name: "a\"b\\c\n场景".into(),
         token: String::new(),
     };
@@ -92,7 +92,7 @@ fn loader_hands_the_request_to_the_platform_entry() {
                 "import_root": root,
                 "settings": {
                     "address": "127.0.0.1",
-                    "port": 6321,
+                    "port": 12345,
                     "name": "a\"b\\c\n场景",
                     "token": "",
                 },

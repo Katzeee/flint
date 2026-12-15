@@ -27,7 +27,7 @@ namespace Flint.Unity
             return new Values
             {
                 address = EditorPrefs.GetString(AddressKey, "127.0.0.1"),
-                port = EditorPrefs.GetInt(PortKey, 6321),
+                port = EditorPrefs.GetInt(PortKey, 0),
                 name = EditorPrefs.GetString(NameKey, "Unity Editor"),
                 token = EditorPrefs.GetString(TokenKey, ""),
             };
@@ -37,8 +37,8 @@ namespace Flint.Unity
         {
             if (string.IsNullOrWhiteSpace(values.address) || string.IsNullOrWhiteSpace(values.name))
                 throw new ArgumentException("Address and instance name are required");
-            if (values.port < 1 || values.port > 65535)
-                throw new ArgumentException("Port must be between 1 and 65535");
+            if (values.port < 0 || values.port > 65535)
+                throw new ArgumentException("Port must be 0 (this machine's port) or between 1 and 65535");
             EditorPrefs.SetString(AddressKey, values.address);
             EditorPrefs.SetInt(PortKey, values.port);
             EditorPrefs.SetString(NameKey, values.name);
@@ -79,6 +79,7 @@ namespace Flint.Unity
                 public Connection connection;
                 public bool busy;
                 public Values settings;
+                public int resolved_port;
             }
 
             private Values draft;
@@ -117,8 +118,13 @@ namespace Flint.Unity
                             var state = snapshot?.connection?.state;
                             EditorGUILayout.LabelField("Status", string.IsNullOrEmpty(state) ? "Stopped" :
                                 char.ToUpperInvariant(state[0]) + state.Substring(1).Replace('_', ' '));
+                            var activePort = snapshot != null && snapshot.resolved_port > 0
+                                ? snapshot.resolved_port
+                                : (snapshot != null && snapshot.settings != null ? snapshot.settings.port : 0);
                             EditorGUILayout.LabelField("Active settings", snapshot == null || snapshot.settings == null
-                                ? "—" : snapshot.settings.address + ":" + snapshot.settings.port + " · " + snapshot.settings.name);
+                                ? "—" : (activePort > 0
+                                    ? snapshot.settings.address + ":" + activePort
+                                    : snapshot.settings.address) + " · " + snapshot.settings.name);
                             var saved = Read();
                             if (snapshot != null && (saved.address != snapshot.settings.address ||
                                 saved.port != snapshot.settings.port || saved.name != snapshot.settings.name ||
@@ -132,7 +138,8 @@ namespace Flint.Unity
                             EditorGUILayout.Space();
                             EditorGUILayout.LabelField("Settings", EditorStyles.boldLabel);
                             draft.address = EditorGUILayout.TextField("Bridge address", draft.address);
-                            draft.port = EditorGUILayout.IntField("Bridge port", draft.port);
+                            draft.port = EditorGUILayout.IntField(
+                                new GUIContent("Bridge port", "0 uses this machine's port"), draft.port);
                             draft.name = EditorGUILayout.TextField("Instance name", draft.name);
                             draft.token = EditorGUILayout.PasswordField(
                                 new GUIContent("Token", "Empty uses this machine's token"), draft.token);

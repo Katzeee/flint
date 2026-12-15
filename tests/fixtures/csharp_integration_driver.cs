@@ -60,7 +60,7 @@ internal static class Program
     private static HostSettings Settings(JsonNode value) => new HostSettings
     {
         Address = value["address"].GetValue<string>(),
-        Port = value["port"].GetValue<int>(),
+        Port = value["port"]?.GetValue<int>(),
         Name = value["name"].GetValue<string>(),
         Token = value["token"].GetValue<string>(),
     };

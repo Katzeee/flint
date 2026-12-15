@@ -1,10 +1,10 @@
 use crate::{
     execution::run_execution,
-    settings::{HostSettings, Identity, SettingsSnapshot},
+    settings::{Identity, SettingsSnapshot},
     state::{BridgeState, Obstacle, ObstacleKind},
 };
 use anyhow::{Context, Result};
-use flint_contracts::config::bridge_token;
+use flint_contracts::config::{bridge_token, local_bridge_port};
 use flint_contracts::protocol::timing::{HEARTBEAT_ACK_TIMEOUT, HEARTBEAT_INTERVAL};
 use flint_contracts::protocol::{envelope::Payload, *};
 use futures_util::SinkExt;
@@ -19,13 +19,10 @@ use uuid::Uuid;
 
 type Wire = flint_contracts::protocol::framing::Wire<TcpStream>;
 
-async fn connect(settings: &HostSettings) -> Result<Wire> {
-    let stream = tokio::time::timeout(
-        Duration::from_secs(10),
-        TcpStream::connect((settings.address.as_str(), settings.port)),
-    )
-    .await
-    .context("connection timed out")??;
+async fn connect(address: &str, port: u16) -> Result<Wire> {
+    let stream = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect((address, port)))
+        .await
+        .context("connection timed out")??;
     Ok(framed(stream))
 }
 
@@ -75,10 +72,12 @@ async fn run_session(
     state: Arc<Mutex<BridgeState>>,
     schedule: mpsc::Sender<u64>,
 ) -> std::result::Result<Infallible, Obstacle> {
-    let mut heartbeat_wire = connect(&settings_snapshot.settings)
+    let port = settings_snapshot.settings.port.unwrap_or_else(local_bridge_port);
+    state.lock().unwrap().set_resolved_port(settings_snapshot, port);
+    let mut heartbeat_wire = connect(&settings_snapshot.settings.address, port)
         .await
         .map_err(obstacle(ObstacleKind::Unreachable))?;
-    let execution_wire = register(identity, settings_snapshot, instance_id, &mut heartbeat_wire)
+    let execution_wire = register(identity, settings_snapshot, port, instance_id, &mut heartbeat_wire)
         .await
         .map_err(obstacle(ObstacleKind::Registration))?;
     state
@@ -99,6 +98,7 @@ async fn run_session(
 async fn register(
     identity: &Identity,
     settings_snapshot: &SettingsSnapshot,
+    port: u16,
     instance_id: &str,
     heartbeat_wire: &mut Wire,
 ) -> Result<Wire> {
@@ -124,7 +124,7 @@ async fn register(
     let Payload::SessionRegistered(registered) = read_response(heartbeat_wire, &request_id).await? else {
         anyhow::bail!("expected session registration");
     };
-    let mut execution_wire = connect(&settings_snapshot.settings).await?;
+    let mut execution_wire = connect(&settings_snapshot.settings.address, port).await?;
     let request_id = Uuid::new_v4().simple().to_string();
     execution_wire
         .send(envelope(

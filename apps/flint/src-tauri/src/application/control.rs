@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::{
     fs::OpenOptions,
     io,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -92,15 +92,19 @@ impl Application {
             pause(deadline).await?;
         }
     }
+    fn control_endpoint(&self) -> Result<Option<SocketAddr>> {
+        let endpoints = self.config.state.runtime().endpoints()?;
+        Ok(endpoints.map(|endpoints| (Ipv4Addr::LOCALHOST, endpoints.control).into()))
+    }
     async fn probe(&self, deadline: Instant) -> Result<Option<PingResponse>> {
-        match request_until(
-            self.config.endpoints.control,
-            Payload::PingRequest(PingRequest {}),
-            deadline,
-        )
-        .await
-        {
-            Ok(Payload::PingResponse(ping)) => Ok(Some(ping)),
+        Ok(self.probe_with_endpoint(deadline).await?.map(|(_, status)| status))
+    }
+    async fn probe_with_endpoint(&self, deadline: Instant) -> Result<Option<(SocketAddr, PingResponse)>> {
+        let Some(endpoint) = self.control_endpoint()? else {
+            return Ok(None);
+        };
+        match request_until(endpoint, Payload::PingRequest(PingRequest {}), deadline).await {
+            Ok(Payload::PingResponse(ping)) => Ok(Some((endpoint, ping))),
             Ok(_) => Err(Failure::with_message(FailureCode::InternalError, "unexpected ping response").into()),
             Err(ControlError::Io(error)) if error.kind() == io::ErrorKind::ConnectionRefused => Ok(None),
             Err(e) => Err(e),
@@ -113,13 +117,12 @@ impl Application {
     }
     async fn ensure(&self, deadline: Instant) -> Result<PingResponse> {
         let runtime = self.config.state.runtime();
-        let initial = self.probe(deadline).await?;
-        if let Some(ping) = initial.as_ref().filter(|p| p.ready) {
-            return Ok(ping.clone());
-        }
         let mut child = None;
-        if initial.is_none() && !runtime.backend_running()? {
+        if !runtime.backend_running()? {
+            let _ = runtime.clear_endpoints();
             child = Some(self.spawn()?);
+        } else if let Some(ping) = self.probe(deadline).await?.filter(|p| p.ready) {
+            return Ok(ping);
         }
         loop {
             if let Some(ping) = self.probe(deadline).await?.filter(|p| p.ready) {
@@ -175,38 +178,26 @@ impl Application {
     }
     async fn stop(&self, deadline: Instant) -> Result<BackendStopped> {
         let runtime = self.config.state.runtime();
-        let status = loop {
-            if let Some(status) = self.probe(deadline).await? {
-                break status;
-            }
+        let (endpoint, status) = loop {
             if !runtime.backend_running()? {
+                let _ = runtime.clear_endpoints();
                 return Ok(BackendStopped { stopped_pid: None });
+            }
+            if let Some(found) = self.probe_with_endpoint(deadline).await? {
+                break found;
             }
             pause(deadline).await?;
         };
-        let response = request_until(
-            self.config.endpoints.control,
-            Payload::StopBackendRequest(StopBackendRequest {}),
-            deadline,
-        )
-        .await?;
+        let response = request_until(endpoint, Payload::StopBackendRequest(StopBackendRequest {}), deadline).await?;
         if !matches!(response, Payload::StopBackendResponse(_)) {
             return Err(Failure::with_message(FailureCode::InternalError, "invalid shutdown acknowledgement").into());
         }
         loop {
-            match self.probe(deadline).await {
-                Ok(None) if !runtime.backend_running()? => {
-                    return Ok(BackendStopped {
-                        stopped_pid: Some(status.pid),
-                    });
-                }
-                Err(ControlError::Io(error))
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::ConnectionReset | io::ErrorKind::UnexpectedEof
-                    ) => {}
-                Err(e) => return Err(e),
-                _ => {}
+            if !runtime.backend_running()? {
+                let _ = runtime.clear_endpoints();
+                return Ok(BackendStopped {
+                    stopped_pid: Some(status.pid),
+                });
             }
             pause(deadline).await?;
         }
@@ -269,7 +260,13 @@ impl Application {
     }
 
     pub(super) async fn query<T>(&self, payload: Payload, response: fn(Payload) -> Option<T>) -> ApplicationResult<T> {
-        let payload = request_until(self.config.endpoints.control, payload, self.deadline()).await?;
+        let Some(endpoint) = self.control_endpoint().map_err(Failure::from)? else {
+            return Err(Failure::with_message(
+                FailureCode::BackendUnavailable,
+                "backend is not running",
+            ));
+        };
+        let payload = request_until(endpoint, payload, self.deadline()).await?;
         response(payload).ok_or_else(|| Failure::with_message(FailureCode::InternalError, "invalid backend response"))
     }
 }

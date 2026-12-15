@@ -20,9 +20,13 @@ pub(crate) fn run(application: Application) -> anyhow::Result<()> {
     // Each isolated product test has its own GUI instance and keeps its WebView data in the test root.
     #[cfg(feature = "test-runtime")]
     {
+        use std::hash::{Hash, Hasher};
+
         let info = application.info();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        info.state_dir.hash(&mut hasher);
         let config = context.config_mut();
-        config.identifier = format!("dev.flint.test.{}", info.control_endpoint.replace(['.', ':'], "-"));
+        config.identifier = format!("dev.flint.test.{:016x}", hasher.finish());
         config.app.app_directories_override = Some(tauri::utils::config::AppDirectoriesOverride::Root(
             info.state_dir.join("desktop"),
         ));

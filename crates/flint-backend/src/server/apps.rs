@@ -262,10 +262,10 @@ pub(super) async fn attach_local(
         .map_err(|error| Failure::caused_by(FailureCode::AttachFailed, error.as_ref()))?;
     let name = name.unwrap_or_else(|| host.to_string());
     let config = &backend.0.config;
-    let target = config.endpoints.bridge_target();
+    let target = flint_contracts::config::bridge_target(backend.0.bound_bridge);
     let settings = HostSettings {
         address: target.ip().to_string(),
-        port: target.port(),
+        port: Some(target.port()),
         name,
         token: String::new(),
     };

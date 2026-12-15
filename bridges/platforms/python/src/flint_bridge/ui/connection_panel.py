@@ -65,9 +65,8 @@ class ConnectionPanel(QtWidgets.QDialog):
         form_layout.setLabelAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
         form_layout.setHorizontalSpacing(12)
         self.address = QtWidgets.QLineEdit(settings["address"])
-        self.port = QtWidgets.QSpinBox()
-        self.port.setRange(1, 65535)
-        self.port.setValue(settings["port"])
+        self.port = QtWidgets.QLineEdit("" if settings["port"] is None else str(settings["port"]))
+        self.port.setPlaceholderText("This machine's port")
         self.name = QtWidgets.QLineEdit(settings["name"])
         self.token = QtWidgets.QLineEdit(settings["token"])
         self.token.setEchoMode(QtWidgets.QLineEdit.Password)
@@ -101,13 +100,19 @@ class ConnectionPanel(QtWidgets.QDialog):
         snapshot = self._snapshot()
         active = snapshot["settings"] if snapshot else None
         self.status.setText(connection_label(snapshot))
-        self.active.setText("{}:{} · {}".format(active["address"], active["port"], active["name"]) if active else "—")
+        if active:
+            active_port = snapshot.get("resolved_port") or active.get("port")
+            endpoint = "{}:{}".format(active["address"], active_port) if active_port else active["address"]
+            self.active.setText("{} · {}".format(endpoint, active["name"]))
+        else:
+            self.active.setText("—")
         obstacle = connection_obstacle(snapshot)
         self.warning_text.setText(obstacle or "")
         self.warning.setVisible(bool(obstacle))
         self.action_result.setText(self._action_error or "")
         self.action_result.setVisible(bool(self._action_error))
-        self.pending.setVisible(bool(snapshot and self._settings() != active))
+        active_settings = None if active is None else {**active, "port": active.get("port")}
+        self.pending.setVisible(bool(snapshot and self._settings() != active_settings))
         self.connection_button.setText("Disconnect" if snapshot else "Connect")
         self.connection_button.setEnabled(not (snapshot and snapshot["busy"]))
 
@@ -115,7 +120,17 @@ class ConnectionPanel(QtWidgets.QDialog):
         try:
             if not self.address.text().strip() or not self.name.text().strip():
                 raise ValueError("Address and instance name are required")
-            self._apply_settings(self.address.text(), self.port.value(), self.name.text(), self.token.text().strip())
+            raw_port = self.port.text().strip()
+            if not raw_port:
+                port = None
+            else:
+                try:
+                    port = int(raw_port)
+                except ValueError:
+                    raise ValueError("Port must be between 1 and 65535") from None
+                if port < 1 or port > 65535:
+                    raise ValueError("Port must be between 1 and 65535")
+            self._apply_settings(self.address.text(), port, self.name.text(), self.token.text().strip())
             self._action_error = None
         except Exception as problem:
             self._action_error = str(problem)

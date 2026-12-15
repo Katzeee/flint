@@ -22,10 +22,11 @@ class BridgeManager:
     create_execution: Callable[[], ExecutionCapabilities]
     dispatch_initialization: Callable[[Callable[[], None]], None]
 
-    def connect(self, address="127.0.0.1", port=6321, name=None, token=""):
+    def connect(self, address="127.0.0.1", port=None, name=None, token=""):
         """Reuse a matching Bridge or bind this host's execution capabilities.
 
-        An empty token presents this machine's Bridge token.
+        None selects this machine's Bridge port; an empty token presents this
+        machine's Bridge token.
         """
         lock = sys.__dict__.setdefault(_LOCK, threading.RLock())
         with lock:
@@ -40,7 +41,7 @@ class BridgeManager:
             setattr(sys, _SERVICE, bridge)
             return bridge
 
-    def configure(self, address="127.0.0.1", port=6321, name=None, token=""):
+    def configure(self, address="127.0.0.1", port=None, name=None, token=""):
         """Apply settings without replacing the existing execution adapter."""
         lock = sys.__dict__.setdefault(_LOCK, threading.RLock())
         with lock:
@@ -52,7 +53,7 @@ class BridgeManager:
             current.apply_settings(address, port, current.name if name is None else name, token)
             return current
 
-    def attach(self, address="127.0.0.1", port=6321, name=None, token="", timeout=20):
+    def attach(self, address="127.0.0.1", port=None, name=None, token="", timeout=20):
         """Schedule connection on the host thread and wait for registration.
 
         Call from a worker thread when the host scheduler queues work onto its

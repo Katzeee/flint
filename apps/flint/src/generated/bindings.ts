@@ -59,7 +59,6 @@ export type App = {
 
 export type ApplicationInfo = {
 	version: string,
-	control_endpoint: string,
 	state_dir: string,
 };
 

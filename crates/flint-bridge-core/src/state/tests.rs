@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 fn settings(name: &str) -> HostSettings {
     HostSettings {
         address: "127.0.0.1".into(),
-        port: 6321,
+        port: Some(1),
         name: name.into(),
         token: String::new(),
     }

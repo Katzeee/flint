@@ -1,9 +1,18 @@
 //! The layout of a backend's state directory and the runtime resources within it.
 use crate::lock::FileLock;
+use serde::{Deserialize, Serialize};
 use std::{
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
+use uuid::Uuid;
+
+/// Active ports published by the running backend while it holds its backend lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeEndpoints {
+    pub control: u16,
+    pub bridge: u16,
+}
 
 #[derive(Debug, Clone)]
 pub struct StateDir(PathBuf);
@@ -57,5 +66,48 @@ impl Runtime {
     /// so the probe does not compete with another client's backend startup.
     pub fn backend_running(&self) -> io::Result<bool> {
         Ok(self.claim_backend()?.is_none())
+    }
+
+    fn endpoints_path(&self) -> PathBuf {
+        self.0.join("endpoints.json")
+    }
+
+    /// Reads the running backend's published ports without creating runtime files.
+    pub fn endpoints(&self) -> io::Result<Option<RuntimeEndpoints>> {
+        let bytes = match fs::read(self.endpoints_path()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            result => result?,
+        };
+        let endpoints: RuntimeEndpoints =
+            serde_json::from_slice(&bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if endpoints.control == 0 || endpoints.bridge == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "runtime endpoints must use nonzero ports",
+            ));
+        }
+        Ok(Some(endpoints))
+    }
+
+    /// Atomically publishes the backend's bound ports. Call only while holding the backend lease.
+    pub fn publish_endpoints(&self, endpoints: RuntimeEndpoints) -> io::Result<()> {
+        fs::create_dir_all(&self.0)?;
+        let path = self.endpoints_path();
+        let staged = self.0.join(format!("endpoints.{}.tmp", Uuid::new_v4().simple()));
+        let bytes = serde_json::to_vec(&endpoints).expect("RuntimeEndpoints is serializable");
+        fs::write(&staged, bytes)?;
+        if let Err(error) = fs::rename(&staged, &path) {
+            let _ = fs::remove_file(&staged);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Removes the published endpoints file when the backend stops or a stale file is discovered.
+    pub fn clear_endpoints(&self) -> io::Result<()> {
+        match fs::remove_file(self.endpoints_path()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 }

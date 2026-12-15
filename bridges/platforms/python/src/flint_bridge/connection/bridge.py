@@ -5,6 +5,13 @@ import time
 from .native_core import NativeCore
 
 
+def _settings_payload(address, port, name, token):
+    payload = {"address": address, "name": name, "token": token}
+    if port is not None:
+        payload["port"] = port
+    return payload
+
+
 class Bridge:
     def __init__(self, capabilities, host, address, port, name, token=""):
         self.host = host
@@ -13,7 +20,7 @@ class Bridge:
             self._core = NativeCore(
                 {
                     "host": host,
-                    "settings": {"address": address, "port": port, "name": name, "token": token},
+                    "settings": _settings_payload(address, port, name, token),
                     "runtime_version": platform.python_implementation() + " " + platform.python_version(),
                 },
                 capabilities,
@@ -28,7 +35,7 @@ class Bridge:
 
     @property
     def port(self):
-        return self.status["settings"]["port"]
+        return self.status["settings"].get("port")
 
     @property
     def name(self):
@@ -77,4 +84,4 @@ class Bridge:
         self._core.check_running()
 
     def apply_settings(self, address, port, name, token=""):
-        self._core.apply_settings({"address": address, "port": port, "name": name, "token": token})
+        self._core.apply_settings(_settings_payload(address, port, name, token))

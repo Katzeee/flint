@@ -91,7 +91,7 @@ test("desktop navigation preserves connection identity and asynchronous selectio
           ready: true,
           pid: 4312,
           bridge_addresses: [{ interface: "", address: "127.0.0.1" }],
-          bridge_port: 6321,
+          bridge_port: 26321,
         },
         apps: [window.__mayaApp],
       };
@@ -194,7 +194,6 @@ test("desktop navigation preserves connection identity and asynchronous selectio
           return {
             version: "0.1.0",
             state_dir: "C:/FlintData",
-            control_endpoint: "127.0.0.1:6322",
           };
         if (command === "start_backend") return window.__mockSnapshot.backend;
         if (command === "list_peers") return { outbound: [], inbound: null, recent_ended: [] };
@@ -425,7 +424,7 @@ test("backend controls recover from refusal and preserve pending work across nav
         ready: true,
         pid: 4312,
         bridge_addresses: [{ interface: "Ethernet", address: "192.168.1.20" }],
-        bridge_port: 6321,
+        bridge_port: 31234,
       };
       window.__mockSnapshot = { backend: null, apps: [] };
       window.__mockInvoke = async (command, args) => {
@@ -438,7 +437,6 @@ test("backend controls recover from refusal and preserve pending work across nav
           return {
             version: "0.1.0",
             state_dir: "C:/FlintData",
-            control_endpoint: "127.0.0.1:6322",
           };
         if (command === "stop_backend") {
           if (!window.__allowStop) throw { code: "backend_busy", message: "executions are still active" };
@@ -473,6 +471,7 @@ test("backend controls recover from refusal and preserve pending work across nav
     await page.getByText("No applications running", { exact: true }).waitFor();
     await page.getByRole("link", { name: "Settings", exact: true }).click();
 
+    await page.getByText("31234", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Stop", exact: true }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Stop backend", exact: true }).click();
     await page.getByText("executions are still active", { exact: true }).waitFor();
