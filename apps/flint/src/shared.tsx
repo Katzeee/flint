@@ -1,5 +1,6 @@
 import { Callout, Flex, Spinner, Text } from "@cairn/ui";
 import { useEffect, useState, type ReactNode } from "react";
+import type { WorkflowSummary } from "./backend.js";
 
 export function ErrorNotice({ error, retry }: Readonly<{ error: string; retry?: () => void }>) {
   if (!error) return null;
@@ -37,7 +38,13 @@ export function Loading({ children = "Loading" }: Readonly<{ children?: ReactNod
   );
 }
 
-export function formatTime(value: string) {
+export function formatTime(value: string, options?: Intl.DateTimeFormatOptions) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, options);
+}
+
+export function workflowSummary(workflow: WorkflowSummary) {
+  const count = workflow.execution_count;
+  const updated = formatTime(workflow.updated_at, { dateStyle: "short", timeStyle: "short" });
+  return `${count} ${count === 1 ? "execution" : "executions"} · ${updated}`;
 }

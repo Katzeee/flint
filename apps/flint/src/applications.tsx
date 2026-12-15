@@ -13,7 +13,6 @@ import {
   List,
   Page,
   PageBar,
-  Section,
   Spinner,
   Status,
   Tabs,
@@ -25,7 +24,7 @@ import { useState, type ReactNode } from "react";
 import { attachApp, focusApp, readWorkflows, type App, type AppInfo, type Snapshot } from "./backend.js";
 import { appPath, navigate, workflowPath, type Route } from "./navigation.js";
 import { messageOf, useResource } from "./resource.js";
-import { ErrorNotice, formatTime, Loading } from "./shared.js";
+import { ErrorNotice, Loading, workflowSummary } from "./shared.js";
 import { loadWindowPreview } from "./window-preview.js";
 import { hostNames as generatedHostNames } from "./generated/bindings.js";
 
@@ -73,7 +72,7 @@ function useWindowPreview(app: App | undefined, revision = 0) {
 }
 
 function ApplicationCard({ app, revision }: Readonly<{ app: App; revision: number }>) {
-  const href = `#/${appPath(app.instance_id)}`;
+  const path = appPath(app.instance_id);
   const preview = useWindowPreview(app, revision);
   const title = preview.data?.window?.title || app.registration?.name || (hostNames[app.host] ?? app.host);
   const connection = connectionOf(app);
@@ -103,25 +102,29 @@ function ApplicationCard({ app, revision }: Readonly<{ app: App; revision: numbe
           }
         />
       </Card.Media>
-      <Flex direction="column" gap="4" minWidth="0">
-        <Flex direction="column" gap="2">
-          <Flex align="center" justify="between" gap="2">
-            <Heading as="h3" size="body-large" truncate title={title}>
-              <Card.Link href={href}>{title}</Card.Link>
-            </Heading>
-            {remoteNodeName ? <Badge>{remoteNodeName}</Badge> : null}
-          </Flex>
-          <Text size="label" tone="muted">
+      <Flex direction="column" gap="2" minWidth="0">
+        <Heading as="h3" size="body-large" truncate title={title}>
+          <Card.Link href={`#/${path}`}>{title}</Card.Link>
+        </Heading>
+        <Flex align="center" justify="between" gap="2">
+          <Text size="label" tone="muted" truncate>
             {hostNames[app.host] ?? app.host} · PID {app.pid}
           </Text>
-          <Flex align="center" justify="between" gap="2">
-            <Status tone={connectionTone[connection]}>
-              {{ ready: "Ready", connecting: "Connecting", not_connected: "Not connected" }[connection]}
-            </Status>
-            <Button size="sm" variant="ghost" onClick={() => navigate(href.slice(2))}>
-              {app.registration ? "Details" : "Set up"}
-            </Button>
-          </Flex>
+          {remoteNodeName ? (
+            <Flex minWidth="0" maxWidth="50%">
+              <Badge size="sm" title={remoteNodeName}>
+                {remoteNodeName}
+              </Badge>
+            </Flex>
+          ) : null}
+        </Flex>
+        <Flex align="center" justify="between" gap="2">
+          <Status tone={connectionTone[connection]}>
+            {{ ready: "Ready", connecting: "Connecting", not_connected: "Not connected" }[connection]}
+          </Status>
+          <Button size="sm" variant="ghost" onClick={() => navigate(path)}>
+            {app.registration ? "Details" : "Set up"}
+          </Button>
         </Flex>
       </Flex>
     </Card>
@@ -146,25 +149,23 @@ function ApplicationGroup({
   children: ReactNode;
 }>) {
   return (
-    <Section size="1">
-      <Flex direction="column" gap="3">
-        <Flex align="center" gap="3">
-          <Heading size="title-small">{title}</Heading>
-          {ready ? <Badge>{count}</Badge> : null}
-          {loading ? <Spinner size="sm" aria-label={`Updating ${title.toLowerCase()}`} /> : null}
-        </Flex>
-        {count > 0 ? (
-          <Grid columns={cardColumns} gap="4">
-            {children}
-          </Grid>
-        ) : (
-          <Flex direction="column" gap="1" role="status">
-            <Text>{ready ? emptyTitle : "Looking for applications…"}</Text>
-            <Text tone="muted">{description}</Text>
-          </Flex>
-        )}
+    <Flex as="section" direction="column" gap="3">
+      <Flex align="center" gap="3">
+        <Heading size="title-small">{title}</Heading>
+        {ready ? <Badge>{count}</Badge> : null}
+        {loading ? <Spinner size="sm" aria-label={`Updating ${title.toLowerCase()}`} /> : null}
       </Flex>
-    </Section>
+      {count > 0 ? (
+        <Grid columns={cardColumns} gap="4">
+          {children}
+        </Grid>
+      ) : (
+        <Flex direction="column" gap="1" role="status">
+          <Text>{ready ? emptyTitle : "Looking for applications…"}</Text>
+          <Text tone="muted">{description}</Text>
+        </Flex>
+      )}
+    </Flex>
   );
 }
 
@@ -237,15 +238,6 @@ function ApplicationDetail({
             label="Refresh preview"
             onSelect={preview.reload}
             disabled={preview.loading}
-          />
-        ) : null}
-        {attachable ? (
-          <PageBar.Action
-            icon={Zap}
-            label="Attach Bridge"
-            onSelect={() => void attach()}
-            priority="primary"
-            disabled={attaching}
           />
         ) : null}
         {hostWindow ? (
@@ -345,10 +337,17 @@ function ApplicationDetail({
               <Tabs.Content value="overview">
                 <Flex direction="column" gap="6" pt="2">
                   <List.Section title="Details">
-                    {connected ? <List.Item trailing={<Code>{app.instance_id}</Code>}>Instance ID</List.Item> : null}
+                    {connected ? <List.Item trailing={app.instance_id}>Instance ID</List.Item> : null}
                     {app.node_id ? (
-                      <List.Item trailing={<Code>{app.node_id}</Code>}>
-                        {app.node_name ? `Node (${app.node_name})` : "Node"}
+                      <List.Item
+                        trailing={
+                          <Flex as="span" direction="column" gap="1">
+                            {app.node_name ? <Text>{app.node_name}</Text> : null}
+                            <Text>{app.node_id}</Text>
+                          </Flex>
+                        }
+                      >
+                        Node
                       </List.Item>
                     ) : null}
                     <List.Item trailing={app.pid}>Process ID</List.Item>
@@ -405,13 +404,13 @@ function ApplicationDetail({
                           <List.Item
                             key={record.workflow_id}
                             href={`#/${workflowPath(record.workflow_id)}`}
-                            description={`${record.execution_count} executions · ${formatTime(record.updated_at)}`}
+                            description={workflowSummary(record)}
                           >
                             {record.name || "Untitled workflow"}
                           </List.Item>
                         ))}
                       </List.Section>
-                    ) : (
+                    ) : !related.error ? (
                       <EmptyState>
                         <EmptyState.Title>
                           {related.loading && !related.data ? "Loading workflows…" : "No workflows yet"}
@@ -420,7 +419,7 @@ function ApplicationDetail({
                           Workflows that run code in this application appear here.
                         </EmptyState.Description>
                       </EmptyState>
-                    )}
+                    ) : null}
                     <ErrorNotice error={related.error} retry={related.reload} />
                   </Flex>
                 ) : (
@@ -481,15 +480,13 @@ export function Applications({
       </PageBar.Root>
       <Page.Content>
         {pageEmpty ? (
-          <Section size="1">
-            <EmptyState role="status">
-              <EmptyState.Illustration>
-                {firstLoad ? <Spinner size="sm" /> : <Icon glyph={AppWindow} size="lg" />}
-              </EmptyState.Illustration>
-              <EmptyState.Title>{firstLoad ? "Looking for applications…" : "No applications running"}</EmptyState.Title>
-              <EmptyState.Description>Open a supported application to get started.</EmptyState.Description>
-            </EmptyState>
-          </Section>
+          <EmptyState role="status">
+            <EmptyState.Illustration>
+              {firstLoad ? <Spinner size="sm" /> : <Icon glyph={AppWindow} size="lg" />}
+            </EmptyState.Illustration>
+            <EmptyState.Title>{firstLoad ? "Looking for applications…" : "No applications running"}</EmptyState.Title>
+            <EmptyState.Description>Open a supported application to get started.</EmptyState.Description>
+          </EmptyState>
         ) : (
           <>
             <ApplicationGroup

@@ -4,19 +4,20 @@ import {
   Button,
   Callout,
   Code,
-  EmptyState,
+  Field,
+  FieldLabel,
   Flex,
+  Icon,
   List,
   Page,
   PageBar,
-  Section,
   Status,
   Text,
   TextArea,
   TextField,
 } from "@cairn/ui";
-import { Copy, Link2, Pause, Play, RefreshCw, ShieldAlert, Unplug } from "lucide-react";
-import { useState } from "react";
+import { Copy, Link2, Pause, Play, RefreshCw, Unplug } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import {
   createRemoteInvite,
   inspectRemoteInvite,
@@ -32,7 +33,7 @@ import {
   type PeersState,
 } from "./backend.js";
 import { messageOf, useResource } from "./resource.js";
-import { ErrorNotice, formatTime } from "./shared.js";
+import { ErrorNotice, formatTime, Loading } from "./shared.js";
 
 const peerTone: Readonly<Record<PeerState, "success" | "warning" | "danger" | "neutral">> = {
   pending: "warning",
@@ -54,15 +55,8 @@ const peerLabel: Readonly<Record<PeerState, string>> = {
   ended: "Ended",
 };
 
-function PeerRow({
-  session,
-  busy,
-  onRevoke,
-}: Readonly<{
-  session: PeerSession;
-  busy: boolean;
-  onRevoke: (peerId: string) => void;
-}>) {
+function PeerRow({ session, children }: Readonly<{ session: PeerSession; children: ReactNode }>) {
+  const name = session.name || session.peer_id;
   const details = [
     session.remote_address || session.peer_id,
     session.capabilities.length > 0 ? session.capabilities.join(", ") : null,
@@ -71,30 +65,41 @@ function PeerRow({
     .filter(Boolean)
     .join(" · ");
   return (
-    <List.Item
-      description={details}
-      trailing={
-        <Flex align="center" gap="3">
-          <Status tone={peerTone[session.state]}>{peerLabel[session.state]}</Status>
-          <Button size="sm" variant="secondary" disabled={busy} onClick={() => onRevoke(session.peer_id)}>
-            <Unplug size={14} />
-            {session.state === "pending" ? "Cancel" : "Disconnect"}
-          </Button>
+    <List.Content>
+      <Flex
+        direction={{ initial: "column", sm: "row" }}
+        align={{ initial: "start", sm: "center" }}
+        gap="3"
+        justify="between"
+      >
+        <Flex direction="column" gap="1" minWidth="0" maxWidth="100%">
+          <Flex align="center" wrap="wrap" gap="2">
+            <Text size="label" weight="medium" truncate title={name}>
+              {name}
+            </Text>
+            <Status tone={peerTone[session.state]}>{peerLabel[session.state]}</Status>
+          </Flex>
+          <Text size="caption" tone="muted">
+            {details}
+          </Text>
         </Flex>
-      }
-    >
-      {session.name || session.peer_id}
-    </List.Item>
+        <Flex gap="2" wrap="wrap" flexShrink="0" maxWidth="100%">
+          {children}
+        </Flex>
+      </Flex>
+    </List.Content>
   );
 }
 
 export function Remote({
   peers,
   loading,
+  error,
   refresh,
 }: Readonly<{
   peers: PeersState | null;
   loading: boolean;
+  error: string;
   refresh: () => void;
 }>) {
   const [inviteName, setInviteName] = useState("");
@@ -213,190 +218,180 @@ export function Remote({
         <PageBar.Action icon={RefreshCw} label="Refresh remote sessions" onSelect={refresh} disabled={loading} />
       </PageBar.Root>
       <Page.Content>
-        <Flex direction="column" gap="6">
-          <ErrorNotice error={actionError} />
-
-          <Section size="1">
-            <Flex direction="column" gap="4">
-              <List.Section
-                title="Being Assisted (Helper)"
-                description="Join a colleague's one-time LAN invite over pinned TLS 1.3. Credentials stay in memory only and never survive a backend restart."
-              >
-                {inbound ? (
-                  <>
-                    <List.Item
-                      description={`${inbound.remote_address || inbound.peer_id} · ${inbound.capabilities.join(", ")}`}
-                      trailing={<Status tone={peerTone[inbound.state]}>{peerLabel[inbound.state]}</Status>}
-                    >
-                      {inbound.name || inbound.peer_id}
-                    </List.Item>
-                    <List.Item
-                      description="Closing or quitting the desktop keeps the backend assisting quietly until you end the session or it times out after 30 minutes of inactivity."
-                      trailing={
-                        <Flex align="center" gap="2">
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            disabled={busy}
-                            onClick={() => void handleTogglePause()}
-                          >
-                            {inbound.state === "paused" ? <Play size={14} /> : <Pause size={14} />}
-                            {inbound.state === "paused" ? "Resume" : "Pause"}
-                          </Button>
-                          <Button size="sm" variant="destructive" disabled={busy} onClick={() => void handleLeave()}>
-                            <Unplug size={14} />
-                            End session
-                          </Button>
-                        </Flex>
-                      }
-                    >
-                      Controls
-                    </List.Item>
-                  </>
-                ) : (
-                  <List.Item description="Paste a flint://assist invite link to verify the initiator's TLS identity before allowing access.">
-                    No active inbound assistance
-                  </List.Item>
-                )}
-              </List.Section>
-
-              {!inbound ? (
-                <Flex direction="column" gap="3">
-                  <TextArea
-                    aria-label="Invite URI"
-                    monospaced
-                    placeholder="flint://assist?v=1&p=..."
-                    rows={3}
-                    value={joinInput}
-                    onChange={(event) => setJoinInput(event.target.value)}
-                    spellCheck={false}
-                  />
-                  <Flex align="center" gap="3" wrap="wrap">
-                    <TextField.Root
-                      aria-label="Node display name"
-                      placeholder="Optional node name (defaults to hostname)"
-                      value={helperName}
-                      onChange={(event) => setHelperName(event.target.value)}
-                    />
-                    <Button disabled={busy || !joinInput.trim()} onClick={() => void handleInspect()}>
-                      <Link2 size={14} />
-                      Inspect & join
-                    </Button>
-                  </Flex>
-                </Flex>
-              ) : null}
-
+        <ErrorNotice error={error} retry={refresh} />
+        <ErrorNotice error={actionError} />
+        {!peers && !error ? <Loading>Loading sessions…</Loading> : null}
+        {peers ? (
+          <>
+            <List.Section
+              title="Get assistance"
+              description={
+                inbound
+                  ? "Closing Flint leaves this session running until you end it or it times out after 30 minutes of inactivity."
+                  : "Paste a one-time LAN invite to verify who will have access. You can review the session before allowing it."
+              }
+            >
               {inbound ? (
-                <List.Section title="Recent Remote Activity">
-                  {activity.data && activity.data.length > 0 ? (
-                    activity.data.slice(0, 15).map((entry, idx) => (
-                      <List.Item
-                        key={`${entry.timestamp}-${idx}`}
-                        description={`${entry.target} · ${entry.summary} · ${formatTime(entry.timestamp)}`}
-                        trailing={<Badge>{entry.outcome}</Badge>}
-                      >
-                        {entry.action}
-                      </List.Item>
-                    ))
-                  ) : (
-                    <List.Item description="Remote operations performed by the initiator appear here.">
-                      No activity recorded yet
-                    </List.Item>
-                  )}
-                </List.Section>
-              ) : null}
-            </Flex>
-          </Section>
-
-          <Section size="1">
-            <Flex direction="column" gap="4">
-              <List.Section
-                title="Assisting Others (Initiator)"
-                description="Generate a one-time LAN invite so a helper can connect their Flint node to your backend."
-              >
-                {outbound.length > 0 ? (
-                  outbound.map((session) => (
-                    <PeerRow
-                      key={session.peer_id}
-                      session={session}
-                      busy={busy}
-                      onRevoke={(id) => void handleRevoke(id)}
-                    />
-                  ))
-                ) : (
-                  <List.Item description="Invited and connected remote nodes appear here and in Applications.">
-                    No remote nodes connected
-                  </List.Item>
-                )}
-              </List.Section>
-
-              <Flex align="center" gap="3" wrap="wrap">
-                <TextField.Root
-                  aria-label="Initiator display name"
-                  placeholder="Your display name (optional)"
-                  value={inviteName}
-                  onChange={(event) => setInviteName(event.target.value)}
-                />
-                <Button disabled={busy} onClick={() => void handleCreateInvite()}>
-                  Create invite
-                </Button>
-              </Flex>
-
-              {createdInvite ? (
-                <Callout.Root tone="info">
-                  <Callout.Body>
-                    <Callout.Title>
-                      One-time invite created (expires {formatTime(createdInvite.expires_at)})
-                    </Callout.Title>
-                    <Flex direction="column" gap="2">
-                      <Code block>{createdInvite.invite}</Code>
-                      <Flex align="center" gap="3">
-                        <Button size="sm" variant="secondary" onClick={() => void handleCopyInvite()}>
-                          <Copy size={14} />
-                          {copiedInvite ? "Copied" : "Copy invite"}
-                        </Button>
-                        <Text size="label" tone="muted">
-                          TLS fingerprint: {createdInvite.fingerprint.slice(0, 16)}…
-                        </Text>
-                      </Flex>
+                <PeerRow session={inbound}>
+                  <Button size="sm" variant="secondary" disabled={busy} onClick={() => void handleTogglePause()}>
+                    <Icon glyph={inbound.state === "paused" ? Play : Pause} size="sm" />
+                    {inbound.state === "paused" ? "Resume" : "Pause"}
+                  </Button>
+                  <Button size="sm" variant="destructive" disabled={busy} onClick={() => void handleLeave()}>
+                    <Icon glyph={Unplug} size="sm" />
+                    End session
+                  </Button>
+                </PeerRow>
+              ) : (
+                <List.Content>
+                  <Flex direction="column" gap="3">
+                    <Field>
+                      <FieldLabel>Invite URI</FieldLabel>
+                      <TextArea
+                        monospaced
+                        placeholder="flint://assist?v=1&p=..."
+                        rows={3}
+                        disabled={busy}
+                        value={joinInput}
+                        onChange={(event) => setJoinInput(event.target.value)}
+                        spellCheck={false}
+                      />
+                    </Field>
+                    <Flex
+                      direction={{ initial: "column", sm: "row" }}
+                      align={{ initial: "start", sm: "center" }}
+                      gap="3"
+                    >
+                      <TextField.Root
+                        aria-label="Node display name"
+                        placeholder="Optional node name (defaults to hostname)"
+                        disabled={busy}
+                        value={helperName}
+                        onChange={(event) => setHelperName(event.target.value)}
+                      />
+                      <Button disabled={busy || !joinInput.trim()} onClick={() => void handleInspect()}>
+                        <Icon glyph={Link2} size="sm" />
+                        Review invite
+                      </Button>
                     </Flex>
-                  </Callout.Body>
-                </Callout.Root>
-              ) : null}
-            </Flex>
-          </Section>
-        </Flex>
+                  </Flex>
+                </List.Content>
+              )}
+            </List.Section>
+
+            {inbound ? (
+              <List.Section title="Recent remote activity">
+                {activity.error ? (
+                  <List.Content>
+                    <ErrorNotice error={activity.error} retry={activity.reload} />
+                  </List.Content>
+                ) : null}
+                {activity.loading && !activity.data ? (
+                  <List.Content>
+                    <Loading>Loading activity…</Loading>
+                  </List.Content>
+                ) : null}
+                {activity.data?.slice(0, 15).map((entry, idx) => (
+                  <List.Item
+                    key={`${entry.timestamp}-${idx}`}
+                    description={`${entry.target} · ${entry.summary} · ${formatTime(entry.timestamp)}`}
+                    trailing={<Badge>{entry.outcome}</Badge>}
+                  >
+                    {entry.action}
+                  </List.Item>
+                ))}
+                {activity.data?.length === 0 && !activity.error ? (
+                  <List.Item description="Remote operations performed by the initiator appear here.">
+                    No activity recorded yet
+                  </List.Item>
+                ) : null}
+              </List.Section>
+            ) : null}
+
+            <List.Section
+              title="Assist others"
+              description="Share a one-time invite with a colleague on your LAN. Once they approve access, open Applications to see what’s running on their machine."
+            >
+              {outbound.map((session) => (
+                <PeerRow key={session.peer_id} session={session}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => void handleRevoke(session.peer_id)}
+                  >
+                    <Icon glyph={Unplug} size="sm" />
+                    {session.state === "pending" ? "Cancel" : "Disconnect"}
+                  </Button>
+                </PeerRow>
+              ))}
+              <List.Content>
+                <Flex direction={{ initial: "column", sm: "row" }} align={{ initial: "start", sm: "center" }} gap="3">
+                  <TextField.Root
+                    aria-label="Initiator display name"
+                    placeholder="Your display name (optional)"
+                    value={inviteName}
+                    onChange={(event) => setInviteName(event.target.value)}
+                  />
+                  <Button disabled={busy} onClick={() => void handleCreateInvite()}>
+                    Create invite
+                  </Button>
+                </Flex>
+              </List.Content>
+            </List.Section>
+
+            {createdInvite ? (
+              <Callout.Root tone="info">
+                <Callout.Body>
+                  <Callout.Title>
+                    One-time invite created (expires {formatTime(createdInvite.expires_at)})
+                  </Callout.Title>
+                  <Flex direction="column" gap="2">
+                    <Code block aria-label="One-time invite">
+                      {createdInvite.invite}
+                    </Code>
+                    <Flex align="center" gap="3" wrap="wrap">
+                      <Button size="sm" variant="secondary" onClick={() => void handleCopyInvite()}>
+                        <Icon glyph={Copy} size="sm" />
+                        {copiedInvite ? "Copied" : "Copy invite"}
+                      </Button>
+                      <Text size="label" tone="muted">
+                        TLS fingerprint: {createdInvite.fingerprint.slice(0, 16)}…
+                      </Text>
+                    </Flex>
+                  </Flex>
+                </Callout.Body>
+              </Callout.Root>
+            ) : null}
+          </>
+        ) : null}
       </Page.Content>
 
       <AlertDialog.Root open={inspected !== null} onOpenChange={(open) => !open && setInspected(null)}>
         <AlertDialog.Content>
           <AlertDialog.Title>Allow remote assistance?</AlertDialog.Title>
           <AlertDialog.Description>
-            {inspected ? (
-              <Flex direction="column" gap="2">
-                <Text>
-                  Verified initiator: <strong>{inspected.initiator_name}</strong> ({inspected.selected_address})
-                </Text>
-                <Text size="label" tone="muted">
-                  Capabilities: {inspected.capabilities.join(", ")} · Expires {formatTime(inspected.expires_at)}
-                </Text>
-                <Text size="label" tone="muted">
-                  TLS SPKI fingerprint: <Code>{inspected.fingerprint}</Code>
-                </Text>
-                <Text size="label" tone="muted">
-                  This authorizes the session once for local DCC discovery, attach, preview, and shell execution. You
-                  can pause or end it at any time.
-                </Text>
-              </Flex>
-            ) : (
-              <EmptyState>
-                <EmptyState.Illustration>
-                  <ShieldAlert size={20} />
-                </EmptyState.Illustration>
-                <EmptyState.Title>No invite selected</EmptyState.Title>
-              </EmptyState>
-            )}
+            This authorizes the session once for local DCC discovery, attach, preview, and shell execution. You can
+            pause or end it at any time.
           </AlertDialog.Description>
+          {inspected ? (
+            <AlertDialog.Body>
+              <List.Section>
+                <List.Item trailing={inspected.initiator_name || inspected.selected_address}>
+                  Verified initiator
+                </List.Item>
+                {inspected.initiator_name ? <List.Item trailing={inspected.selected_address}>Address</List.Item> : null}
+                <List.Item trailing={inspected.capabilities.join(", ")}>Capabilities</List.Item>
+                <List.Item trailing={formatTime(inspected.expires_at)}>Expires</List.Item>
+                <List.Content>
+                  <Field>
+                    <FieldLabel>TLS SPKI fingerprint</FieldLabel>
+                    <TextArea readOnly monospaced value={inspected.fingerprint} rows={3} resize="none" />
+                  </Field>
+                </List.Content>
+              </List.Section>
+            </AlertDialog.Body>
+          ) : null}
           <AlertDialog.Actions>
             <AlertDialog.Cancel>
               <Button variant="secondary" disabled={busy}>

@@ -17,7 +17,7 @@ import { RefreshCw } from "lucide-react";
 import { readWorkflow, readWorkflows, type App, type Execution, type Workflow } from "./backend.js";
 import { executionPath, navigate, workflowPath } from "./navigation.js";
 import { useResource } from "./resource.js";
-import { Deferred, ErrorNotice, formatTime } from "./shared.js";
+import { Deferred, ErrorNotice, formatTime, workflowSummary } from "./shared.js";
 
 const placeholderNames = ["Export scene assets", "Rebuild lighting", "Publish animation"];
 
@@ -218,8 +218,9 @@ export function Workflows({
                 key={item.workflow_id}
                 selected={selectedId === item.workflow_id}
                 onClick={() => navigate(workflowPath(item.workflow_id))}
-                description={`${item.execution_count} executions · ${formatTime(item.updated_at)}`}
-                trailing={item.running_count > 0 ? <Badge>{item.running_count} running</Badge> : undefined}
+                title={formatTime(item.updated_at)}
+                description={workflowSummary(item)}
+                trailing={item.running_count > 0 ? <Badge size="sm">{item.running_count} running</Badge> : undefined}
               >
                 {item.name || "Untitled workflow"}
               </List.Item>
@@ -227,10 +228,9 @@ export function Workflows({
           </List.Root>
         </Page.Root>
       </ListDetail.List>
-      <ListDetail.Detail label="Workflow details">
+      <ListDetail.Detail key={JSON.stringify([selectedId, executionId])} label="Workflow details">
         {executionId && selected.data ? (
           <ExecutionPage
-            key={executionId}
             workflow={selected.data}
             execution={selected.data.execs.find((item) => item.execution_id === executionId)}
             apps={apps}
@@ -238,7 +238,7 @@ export function Workflows({
         ) : (
           <Page.Root>
             <PageBar.Root>
-              <PageBar.Title>{selected.data?.name || (selectedId ? "Workflow" : "Workflows")}</PageBar.Title>
+              <PageBar.Title>{selected.data?.name || "Workflow details"}</PageBar.Title>
               {selectedId ? (
                 <PageBar.Action icon={RefreshCw} label="Refresh execution records" onSelect={selected.reload} />
               ) : null}

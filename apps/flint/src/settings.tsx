@@ -113,7 +113,7 @@ export function Settings({
             backend.bridge_addresses.length > 0 ? (
               backend.bridge_addresses.map((network) => (
                 <List.Item key={`${network.interface}/${network.address}`} trailing={<Code>{network.address}</Code>}>
-                  {network.interface}
+                  {network.interface || "Network address"}
                 </List.Item>
               ))
             ) : (

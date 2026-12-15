@@ -212,7 +212,7 @@ test("desktop navigation preserves connection identity and asynchronous selectio
       window.__holdSnapshot = true;
     });
     await page.waitForFunction(() => typeof window.__releaseSnapshot === "function");
-    await page.getByRole("button", { name: "Attach Bridge", exact: true }).last().click();
+    await page.getByRole("button", { name: "Attach Bridge", exact: true }).click();
     await page.getByText("Ready to execute", { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.__invokeCalls.find((call) => call.command === "attach").args), {
       pid: 4520,
@@ -280,6 +280,16 @@ test("desktop navigation preserves connection identity and asynchronous selectio
           registration: { ...app.registration, name: "Remote Maya" },
           candidate: null,
         },
+        {
+          ...app,
+          instance_id: "remote-shell",
+          host: "shell",
+          local: false,
+          node_id: "studio",
+          node_name: "production-animation-workstation-12345",
+          registration: { ...app.registration, name: "Remote shell", runtime_version: "" },
+          candidate: null,
+        },
       );
     });
     await page.getByRole("button", { name: "Back to applications" }).click();
@@ -303,11 +313,26 @@ test("desktop navigation preserves connection identity and asynchronous selectio
       .getByText("Running on another machine", { exact: true })
       .waitFor();
 
+    // A long node label must fit the card and leave its title readable.
+    const shell = page.getByRole("article").filter({ hasText: "production-animation-workstation-12345" });
+    assert.ok(await shell.evaluate((card) => card.scrollWidth <= card.clientWidth));
+    const shellTitle = shell.getByRole("heading", { name: "Remote shell" });
+    assert.ok(await shellTitle.evaluate((title) => title.clientWidth >= title.scrollWidth && title.clientWidth > 0));
+
+    // Opening a lower card starts at the top of its detail page, even after scrolling the list.
+    await page.setViewportSize({ width: 390, height: 640 });
+    await shell.scrollIntoViewIfNeeded();
+    await shellTitle.getByRole("link").click();
+    await page.getByRole("button", { name: "Back to applications" }).waitFor();
+    const preview = await page.getByText("Built-in system shell", { exact: true }).boundingBox();
+    assert.ok(preview && preview.y > 0 && preview.y < page.viewportSize().height);
+    await page.setViewportSize({ width: 1280, height: 850 });
+
     await page.getByRole("link", { name: "Workflows", exact: true }).click();
     await page.evaluate(() => {
       window.__delayFirst = true;
     });
-    await page.getByRole("button", { name: /Asset check/ }).click();
+    await page.getByRole("button", { name: /Asset check.*1 execution ·/ }).click();
     await page.waitForFunction(() => typeof window.__finishFirst === "function");
     await page.getByRole("button", { name: /Material check/ }).click();
     await page.getByRole("heading", { name: "Material check", exact: true }).waitFor();
@@ -325,6 +350,67 @@ test("desktop navigation preserves connection identity and asynchronous selectio
     await page.getByRole("button", { name: "Back to Workflows", exact: true }).click();
     await page.getByRole("button", { name: /Material check/ }).waitFor();
     assert.equal(new URL(page.url()).hash, "#/workflows");
+  });
+});
+
+test("remote sessions distinguish failed reads from empty results and keep controls accessible in narrow windows", async () => {
+  await withDesktop(async (page, url) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    await page.addInitScript(() => {
+      const backend = { ready: true, bridge_addresses: [] };
+      const peer = { peer_id: "studio", name: "Studio", state: "connected", capabilities: ["apps", "shell"] };
+      window.__mockInvoke = async (command) => {
+        if (command === "activate_title_bar") return "custom";
+        if (command === "start_backend") return backend;
+        if (command === "snapshot") return { backend, apps: [] };
+        if (command === "list_peers") {
+          if (!window.__canReadPeers) throw new Error("Could not read sessions");
+          return {
+            inbound: window.__left ? null : peer,
+            outbound: [{ ...peer, peer_id: "other", name: "Remote workstation", state: "offline" }],
+            recent_ended: [],
+          };
+        }
+        if (command === "inbound_activity") throw new Error("Could not read activity");
+        if (command === "leave_inbound_assist") {
+          window.__left = true;
+          return;
+        }
+        if (command === "inspect_remote_invite")
+          return {
+            peer_id: "studio",
+            initiator_name: "Studio",
+            selected_address: "192.0.2.2:6311",
+            capabilities: peer.capabilities,
+            expires_at: "2026-12-15T10:00:00Z",
+            fingerprint: "ab".repeat(32),
+          };
+        throw new Error(`Unexpected command: ${command}`);
+      };
+    });
+    await page.goto(`${url}#/remote`);
+    await page.getByRole("alert").getByText("Could not read sessions").waitFor();
+    assert.equal(await page.getByRole("button", { name: "Create invite" }).count(), 0);
+    await page.evaluate(() => {
+      window.__canReadPeers = true;
+    });
+    await page.getByRole("button", { name: "Try again" }).click();
+    await page.getByRole("alert").getByText("Could not read activity").waitFor();
+    assert.equal(await page.getByText("No activity recorded yet").count(), 0);
+    const offline = page.getByText("Offline (reconnecting)", { exact: true });
+    assert.ok(await offline.evaluate((label) => label.scrollWidth <= label.clientWidth));
+    const end = page.getByRole("button", { name: "End session" });
+    const bounds = await end.boundingBox();
+    assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width);
+    await end.click();
+    await page.getByRole("textbox", { name: "Invite URI" }).fill("flint://assist?v=1&p=example");
+    await page.getByRole("button", { name: "Review invite" }).click();
+    const dialog = page.getByRole("alertdialog");
+    const fingerprint = dialog.getByRole("textbox", { name: "TLS SPKI fingerprint" });
+    assert.equal(await fingerprint.inputValue(), "ab".repeat(32));
+    assert.ok(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth));
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await dialog.waitFor({ state: "hidden" });
   });
 });
 

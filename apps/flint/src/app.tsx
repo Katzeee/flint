@@ -161,7 +161,7 @@ export function App() {
             </AppShell.NavItem>
           </AppShell.NavGroup>
         </AppShell.Navigation>
-        <AppShell.Main>
+        <AppShell.Main key={route.page === "apps" ? `apps/${route.id ?? ""}` : route.page}>
           {unavailable && (route.page === "apps" || route.page === "workflows" || route.page === "remote") ? (
             <Page.Root>
               <PageBar.Root>
@@ -206,7 +206,7 @@ export function App() {
             <Workflows selectedId={route.id} executionId={route.execution} apps={apps} />
           ) : null}
           {!unavailable && route.page === "remote" ? (
-            <Remote peers={peers.data ?? null} loading={peers.loading} refresh={peers.reload} />
+            <Remote peers={peers.data} loading={peers.loading} error={peers.error} refresh={peers.reload} />
           ) : null}
           {route.page === "settings" ? (
             <Settings
