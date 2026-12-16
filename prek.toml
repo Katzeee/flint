@@ -14,7 +14,7 @@ files = '(\.rs$|(^|/)Cargo\.(toml|lock)$|^rust(fmt|-toolchain)\.toml$|^\.cargo/|
 
 [[repos.hooks]]
 id = "frontend"
-name = "Frontend format and lint"
+name = "Frontend format, lint, and typecheck"
 entry = "cargo xtask check gui"
 language = "system"
 pass_filenames = false

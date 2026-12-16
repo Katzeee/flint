@@ -156,6 +156,7 @@ pub(super) fn run(root: &Path) -> Result<()> {
         &["ci", "--include=dev", "--engine-strict", "--no-audit", "--no-fund"],
         &[],
     )?;
+    execute(&root.join("apps/flint"), "npm", &["run", "build:deps"], &[])?;
     let python = python_request(root)?;
     execute(
         root,

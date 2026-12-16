@@ -1092,7 +1092,7 @@ impl PeerManager {
             .map(|p| {
                 p.pending_rpcs
                     .values()
-                    .filter(|r| matches!(r, PendingPeerRequest::Execution { .. }))
+                    .filter(|r| matches!(r, PendingPeerRequest::Execution(_)))
                     .count()
             })
             .sum();

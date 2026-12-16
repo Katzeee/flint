@@ -1,9 +1,11 @@
-import { commands, events, type Failure, type Snapshot } from "./generated/bindings.js";
+import { commands, events, type ExecutionView, type Failure, type Snapshot } from "./generated/bindings.js";
 
 export type {
   App,
   CreateRemoteInviteResponse,
   ExecuteResponse_Serialize as ExecuteResponse,
+  ExecutionStatus,
+  ExecutionView,
   Failure,
   InspectRemoteInviteResponse,
   ListPeersResponse_Serialize as PeersState,
@@ -57,14 +59,12 @@ export function readWorkflow(id: string) {
   return withFailure(commands.workflow(id));
 }
 
-export function executeCode(
-  instanceId: string,
-  code: string,
-  options?: Readonly<{ workflowId?: string | null; name?: string | null; nodeId?: string | null }>,
-) {
-  return withFailure(
-    commands.execute(instanceId, code, options?.workflowId ?? null, options?.name ?? null, options?.nodeId ?? null),
-  );
+export function readExecution(workflowId: string, executionId: string, view: ExecutionView = "summary") {
+  return withFailure(commands.execution(workflowId, executionId, view));
+}
+
+export function executeCode(instanceId: string, code: string, nodeId: string | null = null) {
+  return withFailure(commands.execute(instanceId, code, nodeId));
 }
 
 export function readDesktopInfo() {

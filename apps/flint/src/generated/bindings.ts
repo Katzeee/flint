@@ -10,7 +10,8 @@ export const commands = {
 	attach: (pid: number, nodeId: string | null) => __TAURI_INVOKE<App>("attach", { pid, nodeId }),
 	workflows: () => __TAURI_INVOKE<WorkflowSummary[]>("workflows"),
 	workflow: (id: string) => __TAURI_INVOKE<Workflow_Serialize>("workflow", { id }),
-	execute: (instanceId: string, code: string, workflowId: string | null, name: string | null, nodeId: string | null) => __TAURI_INVOKE<ExecuteResponse_Serialize>("execute", { instanceId, code, workflowId, name, nodeId }),
+	execution: (workflowId: string, executionId: string, view: ExecutionView) => __TAURI_INVOKE<Execution_Serialize>("execution", { workflowId, executionId, view }),
+	execute: (instanceId: string, code: string, nodeId: string | null) => __TAURI_INVOKE<ExecuteResponse_Serialize>("execute", { instanceId, code, nodeId }),
 	desktopInfo: () => __TAURI_INVOKE<ApplicationInfo>("desktop_info"),
 	bridgeToken: () => __TAURI_INVOKE<string>("bridge_token"),
 	appInfo: (pid: number, preview: boolean, nodeId: string | null) => __TAURI_INVOKE<GetAppInfoResponse_Serialize>("app_info", { pid, preview, nodeId }),
@@ -97,7 +98,7 @@ export type ExecuteResponse_Deserialize = {
 	 * 
 	 *  Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
 	 */
-	workflow_id?: string,
+	workflow_id: string,
 };
 
 export type ExecuteResponse_Serialize = {
@@ -120,6 +121,10 @@ export type Execution = Execution_Serialize | Execution_Deserialize;
 
 /**  Every execution starts running. */
 export type ExecutionStatus = "running" | "succeeded" | "failed";
+
+export type ExecutionView = "summary" | 
+/**  Includes the submitted code. */
+"full";
 
 /**  Timestamps preserve the workflow's ISO 8601 text representation. */
 export type Execution_Deserialize = {

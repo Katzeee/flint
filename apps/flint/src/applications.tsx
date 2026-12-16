@@ -23,7 +23,7 @@ import {
   attachApp,
   executeCode,
   focusApp,
-  readWorkflow,
+  readExecution,
   readWorkflows,
   type App,
   type AppInfo,
@@ -202,12 +202,10 @@ function Fact({ label, children }: Readonly<{ label: string; children: ReactNode
 
 function QuickRun({
   app,
-  nodeId,
-  onSubmitted,
+  onChange,
 }: Readonly<{
   app: App;
-  nodeId: string | null;
-  onSubmitted: () => void;
+  onChange: () => void;
 }>) {
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -215,37 +213,38 @@ function QuickRun({
   const [lastRun, setLastRun] = useState<{ workflowId: string; executionId: string } | null>(null);
   const [runRevision, setRunRevision] = useState(0);
   const [polling, setPolling] = useState(false);
-  const workflow = useResource(
-    lastRun ? `workflow:${lastRun.workflowId}` : null,
-    () => readWorkflow(lastRun!.workflowId),
+  const execution = useResource(
+    lastRun ? `execution:${lastRun.workflowId}:${lastRun.executionId}` : null,
+    () => readExecution(lastRun!.workflowId, lastRun!.executionId, "summary"),
     polling ? 400 : 0,
     runRevision,
   );
-  const execution = lastRun
-    ? workflow.data?.execs.find((item) => item.execution_id === lastRun.executionId)
-    : undefined;
-  const completed = Boolean(execution && execution.status !== "running");
+  const record = execution.data;
+  const completed = Boolean(record && record.status !== "running");
   useEffect(() => {
-    if (completed) setPolling(false);
-  }, [completed]);
+    if (polling && completed) {
+      setPolling(false);
+      onChange();
+    }
+  }, [polling, completed, onChange]);
   const canRun = code.trim().length > 0 && !submitting;
   const run = async () => {
     if (!canRun) return;
     setSubmitError("");
     setSubmitting(true);
     try {
-      const response = await executeCode(app.instance_id, code, { nodeId });
+      const response = await executeCode(app.instance_id, code, app.node_id || null);
       setLastRun({ workflowId: response.workflow_id, executionId: response.execution_id });
       setPolling(true);
       setRunRevision((value) => value + 1);
-      onSubmitted();
+      onChange();
     } catch (error) {
       setSubmitError(messageOf(error));
     } finally {
       setSubmitting(false);
     }
   };
-  const duration = execution ? formatDuration(execution.started_at, execution.finished_at) : null;
+  const duration = record ? formatDuration(record.started_at, record.finished_at) : null;
   return (
     <List.Section title="Quick Run">
       <List.Content>
@@ -267,7 +266,7 @@ function QuickRun({
           <Flex align="center" justify="between" gap="2" wrap="wrap">
             {lastRun ? (
               <Flex align="center" gap="2" wrap="wrap">
-                <ExecutionStatusBadge status={execution?.status ?? "running"} />
+                <ExecutionStatusBadge status={record?.status ?? "running"} />
                 {duration ? (
                   <Text size="caption" tone="muted">
                     {duration}
@@ -290,8 +289,12 @@ function QuickRun({
             </Button>
           </Flex>
           <ErrorNotice error={submitError} />
-          {lastRun ? <ErrorNotice error={workflow.error} retry={workflow.reload} /> : null}
-          {execution ? <ExecutionOutput execution={execution} /> : null}
+          {lastRun ? <ErrorNotice error={execution.error} retry={execution.reload} /> : null}
+          {record ? (
+            <ExecutionOutput execution={record} />
+          ) : lastRun && !execution.error ? (
+            <Text tone="muted">Running…</Text>
+          ) : null}
         </Flex>
       </List.Content>
     </List.Section>
@@ -445,7 +448,7 @@ function ApplicationDetail({
             <ErrorNotice error={preview.error} retry={preview.reload} />
             <ErrorNotice error={actionError} />
 
-            {connection === "ready" ? <QuickRun app={app} nodeId={nodeId} onSubmitted={related.reload} /> : null}
+            {connection === "ready" ? <QuickRun app={app} onChange={related.reload} /> : null}
 
             {hasDetails ? (
               <List.Section title="Details">

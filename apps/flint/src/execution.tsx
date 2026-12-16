@@ -1,17 +1,17 @@
 import { Badge, Callout, Code, Flex, Heading, Icon, IconButton, Text, Tooltip } from "@cairn/ui";
 import { Check, Copy } from "lucide-react";
 import { useState } from "react";
-import type { Execution } from "./backend.js";
+import type { Execution, ExecutionStatus } from "./backend.js";
 
-function statusTone(status: string) {
+function statusTone(status: ExecutionStatus) {
   return status === "succeeded" ? "success" : status === "failed" ? "danger" : "neutral";
 }
 
-function statusLabel(status: string) {
+function statusLabel(status: ExecutionStatus) {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
-export function ExecutionStatusBadge({ status }: Readonly<{ status: string }>) {
+export function ExecutionStatusBadge({ status }: Readonly<{ status: ExecutionStatus }>) {
   return <Badge tone={statusTone(status)}>{statusLabel(status)}</Badge>;
 }
 

@@ -424,7 +424,6 @@ pub struct ExecuteResponse {
     ///
     /// Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
     #[prost(string, tag = "6")]
-    #[serde(default)]
     pub workflow_id: ::prost::alloc::string::String,
 }
 /// Timestamps preserve the workflow's ISO 8601 text representation.
@@ -721,6 +720,7 @@ pub struct GetInboundActivityResponse {
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum ExecutionView {

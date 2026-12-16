@@ -351,13 +351,20 @@ async fn handle_connect(
                 break;
             }
             Payload::ExecutionOutputUpdate(update) => {
-                let store = backend.0.peers.store.lock().unwrap();
-                if let Some(peer) = store.outbound.get(&peer_id) {
-                    if peer.conn_gen == conn_gen {
-                        if let Some(PendingPeerRequest::Execution(sink)) = peer.pending_rpcs.get(&message.request_id) {
-                            sink.on_output(update);
-                        }
-                    }
+                let sink = {
+                    let store = backend.0.peers.store.lock().unwrap();
+                    store.outbound.get(&peer_id).and_then(|peer| {
+                        (peer.conn_gen == conn_gen)
+                            .then(|| peer.pending_rpcs.get(&message.request_id))
+                            .flatten()
+                            .and_then(|req| match req {
+                                PendingPeerRequest::Execution(sink) => Some(sink.output_sink()),
+                                PendingPeerRequest::Unary(_) => None,
+                            })
+                    })
+                };
+                if let Some(sink) = sink {
+                    sink.send(update);
                 }
             }
             Payload::PeerExecuteResponse(resp) => {
@@ -652,14 +659,29 @@ pub(crate) async fn attach(
     Ok(app)
 }
 
-/// Submits an execution from A to remote peer B, streaming deltas into A's Workflow Store.
-pub(crate) fn submit_execution(
+/// Verifies that outbound peer `peer_id` is connected and authorized for `exec`.
+pub(crate) fn require_execution_ready(backend: &BackendHandle, peer_id: &str) -> std::result::Result<(), Failure> {
+    let store = backend.0.peers.store.lock().unwrap();
+    let Some(peer) = store.outbound.get(peer_id) else {
+        return Err(Failure::with_message(
+            FailureCode::NodeNotFound,
+            format!("unknown node {peer_id}"),
+        ));
+    };
+    peer.require_connected_channel("exec").map(|_| ())
+}
+
+/// Dispatches an execution from A to remote peer B, delivering streamed output and completion to `sink`.
+pub(crate) fn dispatch_execution(
     backend: &BackendHandle,
     peer_id: &str,
-    req: ExecuteRequest,
-) -> std::result::Result<executions::SubmittedExecution, Failure> {
+    instance_id: String,
+    code: String,
+    filename: Option<String>,
+    sink: executions::ExecutionSink,
+) -> std::result::Result<(), Failure> {
     let request_id = Uuid::new_v4().simple().to_string();
-    let (channel, submitted) = {
+    let channel = {
         let mut store = backend.0.peers.store.lock().unwrap();
         let Some(peer) = store.outbound.get_mut(peer_id) else {
             return Err(Failure::with_message(
@@ -668,37 +690,18 @@ pub(crate) fn submit_execution(
             ));
         };
         let channel = peer.require_connected_channel("exec")?;
-        let (workflow_id, execution_id) =
-            backend
-                .0
-                .store
-                .append(&req.workflow_id, &req.instance_id, req.code.clone(), req.name)?;
-        let (tx, rx) = oneshot::channel();
-        let sink = executions::ExecutionSink::Workflow {
-            backend: backend.clone(),
-            workflow: workflow_id.clone(),
-            execution: execution_id.clone(),
-            result: tx,
-        };
         peer.pending_rpcs
             .insert(request_id.clone(), PendingPeerRequest::Execution(sink));
         peer.activity.begin_op();
-        (
-            channel,
-            executions::SubmittedExecution {
-                workflow_id,
-                execution_id,
-                completion: rx,
-            },
-        )
+        channel
     };
 
     let wire_msg = envelope(
         request_id.clone(),
         Payload::PeerExecuteRequest(PeerExecuteRequest {
-            instance_id: req.instance_id,
-            code: req.code,
-            filename: req.filename,
+            instance_id,
+            code,
+            filename,
         }),
     );
     let backend_clone = backend.clone();
@@ -718,5 +721,5 @@ pub(crate) fn submit_execution(
             }
         }
     });
-    Ok(submitted)
+    Ok(())
 }

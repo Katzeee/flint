@@ -30,6 +30,38 @@ impl SubmittedExecution {
     }
 }
 
+#[derive(Clone)]
+pub(super) enum ExecutionOutputSink {
+    Workflow {
+        backend: BackendHandle,
+        workflow: String,
+        execution: String,
+    },
+    Peer {
+        tx: mpsc::UnboundedSender<PeerExecEvent>,
+    },
+}
+
+impl ExecutionOutputSink {
+    pub(super) fn send(self, update: ExecutionOutputUpdate) {
+        match self {
+            Self::Workflow {
+                backend,
+                workflow,
+                execution,
+            } => {
+                let _ = backend.0.store.update(&workflow, &execution, |entry| {
+                    entry.stdout += &update.stdout_delta;
+                    entry.stderr += &update.stderr_delta;
+                });
+            }
+            Self::Peer { tx } => {
+                let _ = tx.send(PeerExecEvent::Output(update));
+            }
+        }
+    }
+}
+
 pub(super) enum ExecutionSink {
     Workflow {
         backend: BackendHandle,
@@ -42,23 +74,52 @@ pub(super) enum ExecutionSink {
 }
 
 impl ExecutionSink {
-    pub(super) fn on_output(&self, update: ExecutionOutputUpdate) {
+    fn open_workflow(
+        backend: &BackendHandle,
+        workflow_id: &str,
+        instance_id: &str,
+        code: &str,
+        name: String,
+    ) -> Result<(Self, SubmittedExecution), Failure> {
+        let (workflow_id, execution_id) = backend
+            .0
+            .store
+            .append(workflow_id, instance_id, code.to_string(), name)?;
+        let (tx, rx) = oneshot::channel();
+        let sink = Self::Workflow {
+            backend: backend.clone(),
+            workflow: workflow_id.clone(),
+            execution: execution_id.clone(),
+            result: tx,
+        };
+        Ok((
+            sink,
+            SubmittedExecution {
+                workflow_id,
+                execution_id,
+                completion: rx,
+            },
+        ))
+    }
+
+    pub(super) fn output_sink(&self) -> ExecutionOutputSink {
         match self {
             Self::Workflow {
                 backend,
                 workflow,
                 execution,
                 ..
-            } => {
-                let _ = backend.0.store.update(workflow, execution, |entry| {
-                    entry.stdout += &update.stdout_delta;
-                    entry.stderr += &update.stderr_delta;
-                });
-            }
-            Self::Peer { tx } => {
-                let _ = tx.send(PeerExecEvent::Output(update));
-            }
+            } => ExecutionOutputSink::Workflow {
+                backend: backend.clone(),
+                workflow: workflow.clone(),
+                execution: execution.clone(),
+            },
+            Self::Peer { tx } => ExecutionOutputSink::Peer { tx: tx.clone() },
         }
+    }
+
+    pub(super) fn on_output(&self, update: ExecutionOutputUpdate) {
+        self.output_sink().send(update);
     }
 
     pub(super) fn on_finish(self, response: HostExecuteResponse) {
@@ -163,6 +224,35 @@ pub(super) fn dispatch_local(
     Ok(())
 }
 
+fn check_local_ready(backend: &BackendHandle, instance_id: &str, is_shell: bool) -> Result<(), Failure> {
+    let state = backend.0.state.lock().unwrap();
+    if state.stopping {
+        return Err(Failure::new(FailureCode::BackendStopping));
+    }
+    if is_shell {
+        if backend.0.shell.app().is_none() {
+            return Err(Failure::new(FailureCode::InstanceOffline));
+        }
+        if backend.0.shell.active_count() >= shell::SHELL_MAX_CONCURRENCY {
+            return Err(Failure::new(FailureCode::InstanceBusy));
+        }
+        return Ok(());
+    }
+    let Some((session_id, session)) = state.session_for_instance(instance_id) else {
+        return Err(Failure::new(FailureCode::InstanceOffline));
+    };
+    if session.sender.is_none() {
+        return Err(Failure::with_message(
+            FailureCode::InstanceOffline,
+            "the execution channel is not ready",
+        ));
+    }
+    if state.jobs.values().any(|j| j.session_id == *session_id) {
+        return Err(Failure::new(FailureCode::InstanceBusy));
+    }
+    Ok(())
+}
+
 /// Validates availability before persisting a workflow entry, then submits execution.
 pub(super) fn execute(backend: &BackendHandle, req: ExecuteRequest) -> Result<SubmittedExecution, Failure> {
     if req.detach && req.timeout_ms.is_some() {
@@ -187,72 +277,38 @@ pub(super) fn execute(backend: &BackendHandle, req: ExecuteRequest) -> Result<Su
         state.session_for_instance(&req.instance_id).is_some()
     };
 
-    match backend.0.peers.resolve_execution_target(
+    let target = backend.0.peers.resolve_execution_target(
         &req.instance_id,
         req.node_id.as_deref(),
         is_local_shell || has_direct_session,
-    )? {
-        peer::ExecutionTarget::Peer(target_peer) => {
-            return peer::initiator::submit_execution(backend, &target_peer, req);
-        }
-        peer::ExecutionTarget::Local => {}
-    }
+    )?;
 
     // Check target availability before writing a workflow execution record.
-    let is_shell = is_local_shell;
-    {
-        let state = backend.0.state.lock().unwrap();
-        if state.stopping {
-            return Err(Failure::new(FailureCode::BackendStopping));
-        }
-        if is_shell {
-            if backend.0.shell.app().is_none() {
-                return Err(Failure::new(FailureCode::InstanceOffline));
-            }
-            if backend.0.shell.active_count() >= shell::SHELL_MAX_CONCURRENCY {
-                return Err(Failure::new(FailureCode::InstanceBusy));
-            }
-        } else {
-            let Some((session_id, session)) = state.session_for_instance(&req.instance_id) else {
-                return Err(Failure::new(FailureCode::InstanceOffline));
-            };
-            if session.sender.is_none() {
-                return Err(Failure::with_message(
-                    FailureCode::InstanceOffline,
-                    "the execution channel is not ready",
-                ));
-            }
-            if state.jobs.values().any(|j| j.session_id == *session_id) {
-                return Err(Failure::new(FailureCode::InstanceBusy));
-            }
-        }
+    match &target {
+        peer::ExecutionTarget::Local => check_local_ready(backend, &req.instance_id, is_local_shell)?,
+        peer::ExecutionTarget::Peer(peer_id) => peer::initiator::require_execution_ready(backend, peer_id)?,
     }
 
-    let (workflow_id, execution_id) =
-        backend
+    let (sink, submitted) =
+        ExecutionSink::open_workflow(backend, &req.workflow_id, &req.instance_id, &req.code, req.name)?;
+    let dispatched = match target {
+        peer::ExecutionTarget::Local => dispatch_local(backend, &req.instance_id, req.code, req.filename, None, sink),
+        peer::ExecutionTarget::Peer(peer_id) => {
+            peer::initiator::dispatch_execution(backend, &peer_id, req.instance_id, req.code, req.filename, sink)
+        }
+    };
+    if let Err(failure) = dispatched {
+        let _ = backend
             .0
             .store
-            .append(&req.workflow_id, &req.instance_id, req.code.clone(), req.name)?;
-    let (tx, rx) = oneshot::channel();
-    let sink = ExecutionSink::Workflow {
-        backend: backend.clone(),
-        workflow: workflow_id.clone(),
-        execution: execution_id.clone(),
-        result: tx,
-    };
-    if let Err(failure) = dispatch_local(backend, &req.instance_id, req.code, req.filename, None, sink) {
-        let _ = backend.0.store.update(&workflow_id, &execution_id, |entry| {
-            entry.status = ExecutionStatus::Failed as i32;
-            entry.finished_at = Some(now());
-            entry.error = Some(failure.clone());
-        });
+            .update(&submitted.workflow_id, &submitted.execution_id, |entry| {
+                entry.status = ExecutionStatus::Failed as i32;
+                entry.finished_at = Some(now());
+                entry.error = Some(failure.clone());
+            });
         return Err(failure);
     }
-    Ok(SubmittedExecution {
-        workflow_id,
-        execution_id,
-        completion: rx,
-    })
+    Ok(submitted)
 }
 
 /// Applies a message from a session's execution channel to the job its request ID names.
@@ -267,7 +323,9 @@ pub(super) fn receive(backend: &BackendHandle, session_id: &str, message: Envelo
     anyhow::ensure!(job.session_id == session_id, "response belongs to another session");
     match message.payload.unwrap() {
         Payload::ExecutionOutputUpdate(update) => {
-            job.sink.on_output(update);
+            let sink = job.sink.output_sink();
+            drop(state);
+            sink.send(update);
         }
         Payload::HostExecuteResponse(response) => {
             let job = state.jobs.remove(&message.request_id).unwrap();

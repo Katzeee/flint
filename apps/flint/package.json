@@ -13,8 +13,9 @@
   "scripts": {
     "build": "npm run build:deps && vite build",
     "build:deps": "npm run build --workspace=@cairn/design-tokens && npm run build --workspace=@cairn/ui",
-    "typecheck": "npm run build:deps && tsc --noEmit",
+    "typecheck": "tsc --noEmit",
     "lint": "eslint . && stylelint \"src/**/*.css\" --allow-empty-input",
+    "test": "node --test tests/*.test.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

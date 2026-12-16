@@ -1,5 +1,6 @@
 use crate::support::*;
 use anyhow::Result;
+use flint_contracts::protocol::DEFAULT_WORKFLOW_ID;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -27,8 +28,8 @@ fn local_shell_executes_and_timeout_exits_124_without_killing_task() -> Result<(
         0,
     )?;
     assert_eq!(default_res["status"], "succeeded");
-    assert_eq!(default_res["workflow_id"], "default");
-    let default_details = app.details("default", &default_res, 0)?;
+    assert_eq!(default_res["workflow_id"], DEFAULT_WORKFLOW_ID);
+    let default_details = app.details(DEFAULT_WORKFLOW_ID, &default_res, 0)?;
     assert!(
         default_details["stdout"].as_str().unwrap().contains("DEFAULT_WF"),
         "{default_details}"

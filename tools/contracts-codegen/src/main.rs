@@ -116,6 +116,7 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
         .type_attribute(".", "#[derive(serde::Serialize, serde::Deserialize)]")
         .type_attribute(".", "#[cfg_attr(feature = \"typescript\", derive(specta::Type))]")
         .enum_attribute("ExecutionStatus", "#[serde(rename_all = \"snake_case\")]")
+        .enum_attribute("ExecutionView", "#[serde(rename_all = \"snake_case\")]")
         .enum_attribute("PeerState", "#[serde(rename_all = \"snake_case\")]")
         .enum_attribute("GetAppInfoResponse.preview", "#[serde(rename_all = \"snake_case\")]")
         .field_attribute(
@@ -173,7 +174,7 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
         "ExecuteResponse.timed_out",
         "#[serde(default, skip_serializing_if = \"std::ops::Not::not\")]",
     );
-    for defaulted in ["App.node_id", "App.node_name", "ExecuteResponse.workflow_id"] {
+    for defaulted in ["App.node_id", "App.node_name"] {
         config.field_attribute(defaulted, "#[serde(default)]");
     }
     config

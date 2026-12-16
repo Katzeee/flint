@@ -92,9 +92,10 @@ fn gui_checks(root: &Path) -> Result<()> {
 }
 
 fn gui(root: &Path) -> Result<()> {
-    gui_checks(root)?;
     let app = root.join("apps/flint");
-    execute(&app, "npm", &["run", "build"], &[])
+    execute(&app, "npm", &["run", "build"], &[])?;
+    gui_checks(root)?;
+    execute(&app, "npm", &["test"], &[])
 }
 
 fn python_tool(root: &Path, command: &[&str]) -> Result<()> {
