@@ -10,6 +10,7 @@ namespace Flint.Unity
     {
         static EditorBootstrap()
         {
+            if (AssetDatabase.IsAssetImportWorkerProcess()) return;
             EditorApplication.delayCall += () =>
             {
                 try { Start(); }

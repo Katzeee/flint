@@ -109,12 +109,34 @@ mod platform {
             DeleteObject, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC, SelectObject,
         },
         Storage::Xps::PrintWindow,
-        UI::WindowsAndMessaging::{
-            EnumWindows, GW_OWNER, GetWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-            GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, PW_RENDERFULLCONTENT, SW_RESTORE,
-            SetForegroundWindow, ShowWindowAsync,
+        UI::{
+            HiDpi::{DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
+            WindowsAndMessaging::{
+                EnumWindows, GW_OWNER, GetWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+                GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, PW_RENDERFULLCONTENT, SW_RESTORE,
+                SetForegroundWindow, ShowWindowAsync,
+            },
         },
     };
+
+    // Match physical window bounds and PrintWindow output even when the calling process is DPI-unaware.
+    pub(super) struct PerMonitorDpi(DPI_AWARENESS_CONTEXT);
+
+    impl PerMonitorDpi {
+        pub(super) fn enter() -> Self {
+            Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
+        }
+    }
+
+    impl Drop for PerMonitorDpi {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    SetThreadDpiAwarenessContext(self.0);
+                }
+            }
+        }
+    }
 
     struct Search {
         pid: u32,
@@ -144,6 +166,7 @@ mod platform {
     }
 
     fn find(pid: u32) -> Result<HWND> {
+        let _dpi = PerMonitorDpi::enter();
         let mut search = Search {
             pid,
             hwnd: null_mut(),
@@ -210,15 +233,22 @@ mod platform {
         })
     }
 
+    pub(super) fn window_bounds(hwnd: HWND) -> Result<(i32, i32)> {
+        let _dpi = PerMonitorDpi::enter();
+        let mut rect = RECT::default();
+        unsafe {
+            ensure!(GetWindowRect(hwnd, &mut rect) != 0, "window bounds are unavailable");
+        }
+        Ok((rect.right - rect.left, rect.bottom - rect.top))
+    }
+
     pub fn capture(pid: u32) -> Result<Vec<u8>> {
+        let _dpi = PerMonitorDpi::enter();
         let hwnd = find(pid)?;
         unsafe {
             ensure!(IsIconic(hwnd) == 0, "window is minimized");
             ensure!(IsHungAppWindow(hwnd) == 0, "application is not responding");
-            let mut rect = RECT::default();
-            ensure!(GetWindowRect(hwnd, &mut rect) != 0, "window bounds are unavailable");
-            let width = rect.right - rect.left;
-            let height = rect.bottom - rect.top;
+            let (width, height) = window_bounds(hwnd)?;
             ensure!(
                 width > 0
                     && height > 0

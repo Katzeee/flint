@@ -36,7 +36,7 @@ impl HostKind {
         }
     }
 
-    pub(crate) fn matches_process(self, name: &str, command: &[OsString]) -> bool {
+    pub(crate) fn matches_executable(self, name: &str) -> bool {
         match self {
             Self::Maya => matches!(name, "maya.exe" | "maya"),
             Self::Max => name == "3dsmax.exe",
@@ -45,22 +45,37 @@ impl HostKind {
                 name,
                 "houdini.exe" | "houdinifx.exe" | "houdinicore.exe" | "houdini" | "houdinifx" | "houdinicore"
             ),
-            // Asset import workers share the editor executable; batch-mode editors remain hosts.
-            Self::Unity => {
-                name == "unity.exe"
-                    && !command
-                        .iter()
-                        .skip(1)
-                        .any(|arg| arg.eq_ignore_ascii_case("-assetImportWorker"))
-                    || command.windows(2).any(|pair| {
-                        pair[0].eq_ignore_ascii_case("-name")
-                            && pair[1]
-                                .to_string_lossy()
-                                .to_ascii_lowercase()
-                                .starts_with("assetimportworker")
-                    })
-            }
+            Self::Unity => name == "unity.exe",
             Self::StandalonePython | Self::StandaloneCsharp | Self::Shell => false,
         }
     }
+
+    pub(crate) fn matches_process(self, name: &str, command: &[OsString]) -> bool {
+        if !self.matches_executable(name) {
+            return false;
+        }
+        match self {
+            // Asset import workers share the editor executable; batch-mode editors remain hosts.
+            Self::Unity => !is_unity_import_worker(command),
+            _ => true,
+        }
+    }
+
+    pub(crate) fn excludes_same_host_children(self) -> bool {
+        matches!(self, Self::Unity)
+    }
+}
+
+fn is_unity_import_worker(command: &[OsString]) -> bool {
+    command
+        .iter()
+        .skip(1)
+        .any(|arg| arg.eq_ignore_ascii_case("-assetImportWorker"))
+        || command.windows(2).any(|pair| {
+            pair[0].eq_ignore_ascii_case("-name")
+                && pair[1]
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with("assetimportworker")
+        })
 }
