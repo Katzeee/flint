@@ -56,8 +56,8 @@ fn execute(
         ..Default::default()
     };
     tokio::spawn(async move {
-        let (_, completion) = executions::execute(&backend, request)?;
-        Ok(completion.await.unwrap())
+        let submitted = executions::execute(&backend, request)?;
+        Ok(submitted.completion.await.unwrap())
     })
 }
 

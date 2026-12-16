@@ -15,13 +15,24 @@ import {
   Spinner,
   Status,
   Text,
+  TextArea,
 } from "@cairn/ui";
-import { AppWindow, RefreshCw, SquareArrowOutUpRight, Terminal, Zap } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import { attachApp, focusApp, readWorkflows, type App, type AppInfo, type Snapshot } from "./backend.js";
-import { appPath, navigate, workflowPath, type Route } from "./navigation.js";
+import { AppWindow, Play, RefreshCw, SquareArrowOutUpRight, Terminal, Zap } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  attachApp,
+  executeCode,
+  focusApp,
+  readWorkflow,
+  readWorkflows,
+  type App,
+  type AppInfo,
+  type Snapshot,
+} from "./backend.js";
+import { ExecutionOutput, ExecutionStatusBadge } from "./execution.js";
+import { appPath, executionPath, navigate, workflowPath, type Route } from "./navigation.js";
 import { messageOf, useResource } from "./resource.js";
-import { ErrorNotice, Loading, workflowSummary } from "./shared.js";
+import { ErrorNotice, Loading, formatDuration, workflowSummary } from "./shared.js";
 import { loadWindowPreview } from "./window-preview.js";
 import { hostNames as generatedHostNames } from "./generated/bindings.js";
 
@@ -189,6 +200,104 @@ function Fact({ label, children }: Readonly<{ label: string; children: ReactNode
   );
 }
 
+function QuickRun({
+  app,
+  nodeId,
+  onSubmitted,
+}: Readonly<{
+  app: App;
+  nodeId: string | null;
+  onSubmitted: () => void;
+}>) {
+  const [code, setCode] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const [lastRun, setLastRun] = useState<{ workflowId: string; executionId: string } | null>(null);
+  const [runRevision, setRunRevision] = useState(0);
+  const [polling, setPolling] = useState(false);
+  const workflow = useResource(
+    lastRun ? `workflow:${lastRun.workflowId}` : null,
+    () => readWorkflow(lastRun!.workflowId),
+    polling ? 400 : 0,
+    runRevision,
+  );
+  const execution = lastRun
+    ? workflow.data?.execs.find((item) => item.execution_id === lastRun.executionId)
+    : undefined;
+  const completed = Boolean(execution && execution.status !== "running");
+  useEffect(() => {
+    if (completed) setPolling(false);
+  }, [completed]);
+  const canRun = code.trim().length > 0 && !submitting;
+  const run = async () => {
+    if (!canRun) return;
+    setSubmitError("");
+    setSubmitting(true);
+    try {
+      const response = await executeCode(app.instance_id, code, { nodeId });
+      setLastRun({ workflowId: response.workflow_id, executionId: response.execution_id });
+      setPolling(true);
+      setRunRevision((value) => value + 1);
+      onSubmitted();
+    } catch (error) {
+      setSubmitError(messageOf(error));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  const duration = execution ? formatDuration(execution.started_at, execution.finished_at) : null;
+  return (
+    <List.Section title="Quick Run">
+      <List.Content>
+        <Flex direction="column" gap="3" minWidth="0">
+          <TextArea
+            aria-label="Code"
+            monospaced
+            rows={4}
+            value={code}
+            placeholder={app.host === "shell" ? "Enter a command…" : "Enter code…"}
+            onChange={(event) => setCode(event.target.value)}
+            onKeyDown={(event) => {
+              if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                event.preventDefault();
+                void run();
+              }
+            }}
+          />
+          <Flex align="center" justify="between" gap="2" wrap="wrap">
+            {lastRun ? (
+              <Flex align="center" gap="2" wrap="wrap">
+                <ExecutionStatusBadge status={execution?.status ?? "running"} />
+                {duration ? (
+                  <Text size="caption" tone="muted">
+                    {duration}
+                  </Text>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => navigate(executionPath(lastRun.workflowId, lastRun.executionId))}
+                >
+                  Open record
+                </Button>
+              </Flex>
+            ) : (
+              <Box />
+            )}
+            <Button onClick={() => void run()} disabled={!canRun} loading={submitting}>
+              <Icon glyph={Play} size="sm" />
+              Run
+            </Button>
+          </Flex>
+          <ErrorNotice error={submitError} />
+          {lastRun ? <ErrorNotice error={workflow.error} retry={workflow.reload} /> : null}
+          {execution ? <ExecutionOutput execution={execution} /> : null}
+        </Flex>
+      </List.Content>
+    </List.Section>
+  );
+}
+
 function ApplicationDetail({
   app,
   loading,
@@ -335,6 +444,8 @@ function ApplicationDetail({
             </Flex>
             <ErrorNotice error={preview.error} retry={preview.reload} />
             <ErrorNotice error={actionError} />
+
+            {connection === "ready" ? <QuickRun app={app} nodeId={nodeId} onSubmitted={related.reload} /> : null}
 
             {hasDetails ? (
               <List.Section title="Details">

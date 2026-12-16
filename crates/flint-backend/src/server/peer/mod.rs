@@ -16,8 +16,8 @@ use crate::store::now as iso_now;
 use chrono::Utc;
 use flint_contracts::{
     protocol::{
-        App, CreateRemoteInviteResponse, ExecuteResponse, ExecutionStatus, Failure, FailureCode, HostExecuteResponse,
-        ListPeersResponse, NodeInfo, PeerGoodbye, PeerSessionInfo, PeerState, RemoteActivityEntry,
+        App, CreateRemoteInviteResponse, ExecutionStatus, Failure, FailureCode, HostExecuteResponse, ListPeersResponse,
+        NodeInfo, PeerGoodbye, PeerSessionInfo, PeerState, RemoteActivityEntry,
     },
     remote::{
         GOODBYE_WRITE_TIMEOUT, HANDSHAKE_TIMEOUT, IDLE_TIMEOUT, INVITE_TTL, InvitePayload, LOCAL_NODE_ID,
@@ -89,12 +89,7 @@ impl PeerChannel {
 
 pub(super) enum PendingPeerRequest {
     Unary(oneshot::Sender<std::result::Result<Payload, Failure>>),
-    Execution {
-        backend: BackendHandle,
-        workflow: String,
-        execution: String,
-        result: oneshot::Sender<ExecuteResponse>,
-    },
+    Execution(executions::ExecutionSink),
 }
 
 impl PendingPeerRequest {
@@ -103,24 +98,12 @@ impl PendingPeerRequest {
             Self::Unary(tx) => {
                 let _ = tx.send(Err(Failure::new(FailureCode::PeerOffline)));
             }
-            Self::Execution {
-                backend,
-                workflow,
-                execution,
-                result,
-            } => {
-                let response = HostExecuteResponse {
+            Self::Execution(sink) => {
+                sink.on_finish(HostExecuteResponse {
                     status: ExecutionStatus::Failed as i32,
                     traceback: None,
                     error: Some(Failure::new(FailureCode::ExecutionDisconnected)),
-                };
-                let sink = executions::ExecutionSink::Workflow {
-                    backend,
-                    workflow,
-                    execution,
-                    result,
-                };
-                sink.on_finish(response);
+                });
             }
         }
     }

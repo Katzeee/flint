@@ -3,10 +3,10 @@
 use super::*;
 use flint_contracts::{
     protocol::{
-        App, ExecuteResponse, ExecutionStatus, Failure, FailureCode, GetAppInfoResponse, HostExecuteResponse,
-        PeerAttachRequest, PeerConnectRequest, PeerConnected, PeerExecuteRequest, PeerFocusAppRequest,
-        PeerGetAppInfoRequest, PeerHeartbeatAck, PeerListAppsRequest, PeerPairRequest, PeerPairResponse,
-        PeerPreflightRequest, PeerPreflightResponse, PeerState,
+        App, ExecutionStatus, Failure, FailureCode, GetAppInfoResponse, HostExecuteResponse, PeerAttachRequest,
+        PeerConnectRequest, PeerConnected, PeerExecuteRequest, PeerFocusAppRequest, PeerGetAppInfoRequest,
+        PeerHeartbeatAck, PeerListAppsRequest, PeerPairRequest, PeerPairResponse, PeerPreflightRequest,
+        PeerPreflightResponse, PeerState,
     },
     remote::{
         PEER_LIST_APPS_TIMEOUT, PEER_PREAUTH_MAX_FRAME_BYTES, PEER_PREAUTH_TIMEOUT, PEER_PROTOCOL_VERSION,
@@ -354,17 +354,8 @@ async fn handle_connect(
                 let store = backend.0.peers.store.lock().unwrap();
                 if let Some(peer) = store.outbound.get(&peer_id) {
                     if peer.conn_gen == conn_gen {
-                        if let Some(PendingPeerRequest::Execution {
-                            backend: ref b,
-                            ref workflow,
-                            ref execution,
-                            ..
-                        }) = peer.pending_rpcs.get(&message.request_id)
-                        {
-                            let _ = b.0.store.update(workflow, execution, |entry| {
-                                entry.stdout += &update.stdout_delta;
-                                entry.stderr += &update.stderr_delta;
-                            });
+                        if let Some(PendingPeerRequest::Execution(sink)) = peer.pending_rpcs.get(&message.request_id) {
+                            sink.on_output(update);
                         }
                     }
                 }
@@ -381,19 +372,7 @@ async fn handle_connect(
                         Some(req)
                     })
                 };
-                if let Some(PendingPeerRequest::Execution {
-                    backend: b,
-                    workflow,
-                    execution,
-                    result,
-                }) = completed
-                {
-                    let sink = executions::ExecutionSink::Workflow {
-                        backend: b,
-                        workflow,
-                        execution,
-                        result,
-                    };
+                if let Some(PendingPeerRequest::Execution(sink)) = completed {
                     sink.on_finish(HostExecuteResponse {
                         status: resp.status,
                         traceback: resp.traceback,
@@ -409,7 +388,7 @@ async fn handle_connect(
                             return None;
                         }
                         let req = peer.pending_rpcs.remove(&message.request_id)?;
-                        if matches!(req, PendingPeerRequest::Execution { .. }) {
+                        if matches!(req, PendingPeerRequest::Execution(_)) {
                             // Rejected requests must not extend idle timeout.
                             peer.activity.end_op(false);
                         }
@@ -421,18 +400,7 @@ async fn handle_connect(
                         PendingPeerRequest::Unary(tx) => {
                             let _ = tx.send(Err(failure));
                         }
-                        PendingPeerRequest::Execution {
-                            backend: b,
-                            workflow,
-                            execution,
-                            result,
-                        } => {
-                            let sink = executions::ExecutionSink::Workflow {
-                                backend: b,
-                                workflow,
-                                execution,
-                                result,
-                            };
+                        PendingPeerRequest::Execution(sink) => {
                             sink.on_finish(HostExecuteResponse {
                                 status: ExecutionStatus::Failed as i32,
                                 traceback: None,
@@ -478,7 +446,7 @@ fn apply_pause_state(peer: &mut OutboundPeer, paused: bool, pause_revision: u64)
         let exec_ids: Vec<String> = peer
             .pending_rpcs
             .iter()
-            .filter(|(_, req)| matches!(req, PendingPeerRequest::Execution { .. }))
+            .filter(|(_, req)| matches!(req, PendingPeerRequest::Execution(_)))
             .map(|(id, _)| id.clone())
             .collect();
         let mut interrupted = Vec::new();
@@ -689,9 +657,9 @@ pub(crate) fn submit_execution(
     backend: &BackendHandle,
     peer_id: &str,
     req: ExecuteRequest,
-) -> std::result::Result<(String, oneshot::Receiver<ExecuteResponse>), Failure> {
+) -> std::result::Result<executions::SubmittedExecution, Failure> {
     let request_id = Uuid::new_v4().simple().to_string();
-    let (channel, rx, execution_id) = {
+    let (channel, submitted) = {
         let mut store = backend.0.peers.store.lock().unwrap();
         let Some(peer) = store.outbound.get_mut(peer_id) else {
             return Err(Failure::with_message(
@@ -700,22 +668,29 @@ pub(crate) fn submit_execution(
             ));
         };
         let channel = peer.require_connected_channel("exec")?;
-        let execution_id = backend
-            .0
-            .store
-            .append(&req.workflow_id, &req.instance_id, req.code.clone(), req.name)?;
+        let (workflow_id, execution_id) =
+            backend
+                .0
+                .store
+                .append(&req.workflow_id, &req.instance_id, req.code.clone(), req.name)?;
         let (tx, rx) = oneshot::channel();
-        peer.pending_rpcs.insert(
-            request_id.clone(),
-            PendingPeerRequest::Execution {
-                backend: backend.clone(),
-                workflow: req.workflow_id,
-                execution: execution_id.clone(),
-                result: tx,
-            },
-        );
+        let sink = executions::ExecutionSink::Workflow {
+            backend: backend.clone(),
+            workflow: workflow_id.clone(),
+            execution: execution_id.clone(),
+            result: tx,
+        };
+        peer.pending_rpcs
+            .insert(request_id.clone(), PendingPeerRequest::Execution(sink));
         peer.activity.begin_op();
-        (channel, rx, execution_id)
+        (
+            channel,
+            executions::SubmittedExecution {
+                workflow_id,
+                execution_id,
+                completion: rx,
+            },
+        )
     };
 
     let wire_msg = envelope(
@@ -743,5 +718,5 @@ pub(crate) fn submit_execution(
             }
         }
     });
-    Ok((execution_id, rx))
+    Ok(submitted)
 }

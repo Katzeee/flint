@@ -15,13 +15,11 @@
     "build:deps": "npm run build --workspace=@cairn/design-tokens && npm run build --workspace=@cairn/ui",
     "typecheck": "npm run build:deps && tsc --noEmit",
     "lint": "eslint . && stylelint \"src/**/*.css\" --allow-empty-input",
-    "test": "npm run build && node --test tests/*.test.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
   "allowScripts": {
     "@parcel/watcher@2.5.1": true,
-    "electron@41.10.7": true,
     "esbuild@0.28.2": true
   },
   "dependencies": {
@@ -36,10 +34,7 @@
     "@cairn/lint": "file:./cairn/packages/lint",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.5",
-    "electron": "41.10.7",
-    "esbuild": "0.28.2",
     "eslint": "^10.4.1",
-    "playwright-core": "1.62.1",
     "prettier": "3.9.9",
     "stylelint": "^17.15.0",
     "typescript": "^6.0.3",

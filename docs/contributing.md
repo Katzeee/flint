@@ -37,8 +37,6 @@ Config owns directory policy and cross-process coordination; consumers own other
 
 React renders the desktop interface from `apps/flint/src` with Cairn, the first-party design-system submodule at `apps/flint/cairn`. Build the view as [Cairn's application guide](../apps/flint/cairn/docs/applications.md) describes: Flint has no stylesheet of its own, and a visual rule, variant, or reusable component the view needs is added to Cairn. Commit Cairn changes in the submodule before updating Flint's recorded submodule commit.
 
-GUI tests use the desktop's content security policy and fail on violations.
-
 ## Workflow records
 
 Workflow files own durable state; live connections and pending requests are transient. Execution records own the facts used by workflow summaries; derived values are computed when summaries are read, rather than persisted separately. A workflow file that cannot be read fails only the operations that need that workflow.
@@ -99,7 +97,7 @@ Rust formatting rules live in [rustfmt.toml](../rustfmt.toml); run `cargo fmt --
 
 Run `cargo xtask test lint` to check formatting and run Clippy on every workspace target with all features enabled. Warnings fail this check. Fix diagnostics at their source; a lint exception belongs at the smallest applicable scope with its reason.
 
-`cargo xtask check` runs the format and lint checks without tests or dependency preparation. Select languages with `cargo xtask check rust gui python csharp`. GUI, Python, and C# test suites run their language checks before testing. Rust tests and Rust checks are separate suites, `rust` and `lint`.
+`cargo xtask check` runs the format, lint, and static type checks without tests or dependency preparation. Select languages with `cargo xtask check rust gui python csharp`. Python and C# test suites run their language checks before testing; the `gui` suite runs `check gui` and verifies the production frontend bundle. Rust tests and Rust checks are separate suites, `rust` and `lint`.
 
 Generated frontend bindings and the Cairn submodule are excluded from application formatting. C# files outside the .NET projects, namely Unity UPM Editor sources and product-test fixtures, receive whitespace checks; their compilation remains with the Unity and runtime tests.
 

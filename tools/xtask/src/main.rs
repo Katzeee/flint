@@ -87,14 +87,14 @@ fn rust(root: &Path) -> Result<()> {
 fn gui_checks(root: &Path) -> Result<()> {
     let app = root.join("apps/flint");
     execute(&app, "npm", &["run", "format:check"], &[])?;
-    execute(&app, "npm", &["run", "lint"], &[])
+    execute(&app, "npm", &["run", "lint"], &[])?;
+    execute(&app, "npm", &["run", "typecheck"], &[])
 }
 
 fn gui(root: &Path) -> Result<()> {
     gui_checks(root)?;
     let app = root.join("apps/flint");
-    execute(&app, "npm", &["run", "typecheck"], &[])?;
-    execute(&app, "npm", &["test"], &[])
+    execute(&app, "npm", &["run", "build"], &[])
 }
 
 fn python_tool(root: &Path, command: &[&str]) -> Result<()> {

@@ -173,7 +173,7 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
         "ExecuteResponse.timed_out",
         "#[serde(default, skip_serializing_if = \"std::ops::Not::not\")]",
     );
-    for defaulted in ["App.node_id", "App.node_name"] {
+    for defaulted in ["App.node_id", "App.node_name", "ExecuteResponse.workflow_id"] {
         config.field_attribute(defaulted, "#[serde(default)]");
     }
     config

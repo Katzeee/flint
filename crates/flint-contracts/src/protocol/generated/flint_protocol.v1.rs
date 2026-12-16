@@ -383,6 +383,7 @@ pub struct ExecuteRequest {
     pub instance_id: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
     pub code: ::prost::alloc::string::String,
+    /// Empty appends to the backend's built-in default workflow, creating it on first use.
     #[prost(string, tag = "3")]
     pub workflow_id: ::prost::alloc::string::String,
     #[prost(string, tag = "4")]
@@ -416,11 +417,15 @@ pub struct ExecuteResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: ::core::option::Option<Failure>,
     /// True when timeout_ms elapsed while the execution remained RUNNING on the host.
-    ///
-    /// Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
     #[prost(bool, tag = "5")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
+    /// Resolved workflow ID that owns this execution record.
+    ///
+    /// Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
+    #[prost(string, tag = "6")]
+    #[serde(default)]
+    pub workflow_id: ::prost::alloc::string::String,
 }
 /// Timestamps preserve the workflow's ISO 8601 text representation.
 #[derive(serde::Serialize, serde::Deserialize)]

@@ -8,4 +8,7 @@ pub use framing::{
     EnvelopeCodec, MAX_FRAME_BYTES, PROTOCOL_VERSION, envelope, first_message, first_message_limited, framed,
     framed_with_limit, read_envelope,
 };
+pub const DEFAULT_WORKFLOW_ID: &str = "default";
+pub const DEFAULT_WORKFLOW_NAME: &str = "Quick Run";
+
 pub use generated::*;

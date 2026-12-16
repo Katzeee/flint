@@ -10,6 +10,7 @@ export const commands = {
 	attach: (pid: number, nodeId: string | null) => __TAURI_INVOKE<App>("attach", { pid, nodeId }),
 	workflows: () => __TAURI_INVOKE<WorkflowSummary[]>("workflows"),
 	workflow: (id: string) => __TAURI_INVOKE<Workflow_Serialize>("workflow", { id }),
+	execute: (instanceId: string, code: string, workflowId: string | null, name: string | null, nodeId: string | null) => __TAURI_INVOKE<ExecuteResponse_Serialize>("execute", { instanceId, code, workflowId, name, nodeId }),
 	desktopInfo: () => __TAURI_INVOKE<ApplicationInfo>("desktop_info"),
 	bridgeToken: () => __TAURI_INVOKE<string>("bridge_token"),
 	appInfo: (pid: number, preview: boolean, nodeId: string | null) => __TAURI_INVOKE<GetAppInfoResponse_Serialize>("app_info", { pid, preview, nodeId }),
@@ -81,6 +82,38 @@ export type CreateRemoteInviteResponse = {
 };
 
 export type DesktopOpened = null;
+
+export type ExecuteResponse = ExecuteResponse_Serialize | ExecuteResponse_Deserialize;
+
+export type ExecuteResponse_Deserialize = {
+	execution_id: string,
+	status: ExecutionStatus,
+	traceback: string | null,
+	error: Failure | null,
+	/**  True when timeout_ms elapsed while the execution remained RUNNING on the host. */
+	timed_out?: boolean,
+	/**
+	 *  Resolved workflow ID that owns this execution record.
+	 * 
+	 *  Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
+	 */
+	workflow_id?: string,
+};
+
+export type ExecuteResponse_Serialize = {
+	execution_id: string,
+	status: ExecutionStatus,
+	traceback?: string | null,
+	error?: Failure | null,
+	/**  True when timeout_ms elapsed while the execution remained RUNNING on the host. */
+	timed_out?: boolean,
+	/**
+	 *  Resolved workflow ID that owns this execution record.
+	 * 
+	 *  Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
+	 */
+	workflow_id: string,
+};
 
 /**  Timestamps preserve the workflow's ISO 8601 text representation. */
 export type Execution = Execution_Serialize | Execution_Deserialize;

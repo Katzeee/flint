@@ -1,6 +1,9 @@
 use anyhow::Context;
 use chrono::Utc;
-use flint_contracts::protocol::{Execution, ExecutionStatus, Failure, FailureCode, Workflow, WorkflowSummary};
+use flint_contracts::protocol::{
+    DEFAULT_WORKFLOW_ID, DEFAULT_WORKFLOW_NAME, Execution, ExecutionStatus, Failure, FailureCode, Workflow,
+    WorkflowSummary,
+};
 use std::{
     fs, io,
     io::Write,
@@ -201,20 +204,37 @@ impl Store {
         )?;
         Ok(id)
     }
-    pub fn append(&self, workflow_id: &str, instance_id: &str, code: String, name: String) -> Result<String> {
+    /// Appends an execution to `workflow_id`, or lazily creates and appends to the built-in default
+    /// workflow when `workflow_id` is empty. Returns `(resolved_workflow_id, execution_id)`.
+    pub fn append(&self, workflow_id: &str, instance_id: &str, code: String, name: String) -> Result<(String, String)> {
         let _guard = self.gate.lock().unwrap();
-        let mut workflow = self.load(workflow_id)?;
-        let id = format!("{:04}", workflow.execs.len() + 1);
+        let (resolved_id, mut workflow) = if workflow_id.is_empty() {
+            let workflow = match self.load(DEFAULT_WORKFLOW_ID) {
+                Ok(existing) => existing,
+                Err(StoreError::WorkflowNotFound(_)) => Workflow {
+                    workflow_id: DEFAULT_WORKFLOW_ID.into(),
+                    name: DEFAULT_WORKFLOW_NAME.into(),
+                    description: String::new(),
+                    created_at: now(),
+                    execs: vec![],
+                },
+                Err(error) => return Err(error),
+            };
+            (DEFAULT_WORKFLOW_ID.to_string(), workflow)
+        } else {
+            (workflow_id.to_string(), self.load(workflow_id)?)
+        };
+        let execution_id = format!("{:04}", workflow.execs.len() + 1);
         workflow.execs.push(Execution {
-            execution_id: id.clone(),
+            execution_id: execution_id.clone(),
             instance_id: instance_id.into(),
             name,
             code: Some(code),
             started_at: now(),
             ..Default::default()
         });
-        self.write(&self.path(workflow_id)?, &workflow)?;
-        Ok(id)
+        self.write(&self.path(&resolved_id)?, &workflow)?;
+        Ok((resolved_id, execution_id))
     }
     pub fn update(&self, workflow_id: &str, execution_id: &str, change: impl FnOnce(&mut Execution)) -> Result<()> {
         let _guard = self.gate.lock().unwrap();

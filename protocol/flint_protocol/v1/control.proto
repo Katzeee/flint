@@ -128,6 +128,7 @@ message GetWorkflowResponse { Workflow workflow = 1; }
 message ExecuteRequest {
   string instance_id = 1;
   string code = 2;
+  // Empty appends to the backend's built-in default workflow, creating it on first use.
   string workflow_id = 3;
   string name = 4;
   optional string filename = 5;
@@ -145,6 +146,8 @@ message ExecuteResponse {
   Failure error = 4;
   // True when timeout_ms elapsed while the execution remained RUNNING on the host.
   bool timed_out = 5;
+  // Resolved workflow ID that owns this execution record.
+  string workflow_id = 6;
   // Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
 }
 

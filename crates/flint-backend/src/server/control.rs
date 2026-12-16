@@ -7,7 +7,7 @@ pub(super) async fn connection(backend: BackendHandle, socket: TcpStream) -> Res
     if let Payload::ExecuteRequest(request) = payload {
         let detach = request.detach;
         let timeout_ms = request.timeout_ms;
-        let (execution_id, completion) = match executions::execute(&backend, request) {
+        let submitted = match executions::execute(&backend, request) {
             Ok(submitted) => submitted,
             Err(failure) => {
                 wire.send(envelope(id, Payload::Failure(failure))).await?;
@@ -15,39 +15,27 @@ pub(super) async fn connection(backend: BackendHandle, socket: TcpStream) -> Res
             }
         };
         if detach {
-            let response = ExecuteResponse {
-                execution_id,
-                status: ExecutionStatus::Running as i32,
-                traceback: None,
-                error: None,
-                timed_out: false,
-            };
-            wire.send(envelope(id, Payload::ExecuteResponse(response))).await?;
+            wire.send(envelope(id, Payload::ExecuteResponse(submitted.running(false))))
+                .await?;
             return Ok(());
         }
         if let Some(ms) = timeout_ms {
             let sleep = tokio::time::sleep(Duration::from_millis(ms));
+            let running = submitted.running(true);
             tokio::select! {
-                response = completion => {
+                response = submitted.completion => {
                     let response = response.context("execution response was lost")?;
                     wire.send(envelope(id, Payload::ExecuteResponse(response))).await?;
                 }
                 _ = sleep => {
-                    let response = ExecuteResponse {
-                        execution_id,
-                        status: ExecutionStatus::Running as i32,
-                        traceback: None,
-                        error: None,
-                        timed_out: true,
-                    };
-                    wire.send(envelope(id, Payload::ExecuteResponse(response))).await?;
+                    wire.send(envelope(id, Payload::ExecuteResponse(running))).await?;
                 }
                 _ = read_envelope(&mut wire) => {}
             }
             return Ok(());
         }
         tokio::select! {
-            response = completion => {
+            response = submitted.completion => {
                 let response = response.context("execution response was lost")?;
                 wire.send(envelope(id, Payload::ExecuteResponse(response))).await?;
             }

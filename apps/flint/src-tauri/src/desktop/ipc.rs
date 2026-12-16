@@ -1,8 +1,8 @@
 //! Desktop IPC commands and the registry used by both Tauri and binding generation.
 use crate::application::{
-    App, Application, ApplicationInfo, BackendStopped, CreateRemoteInviteResponse, Failure, GetAppInfoResponse,
-    HostKind, InspectRemoteInviteResponse, ListPeersResponse, NodeInfo, PeerSessionInfo, PingResponse,
-    RemoteActivityEntry, Snapshot, Workflow, WorkflowSummary,
+    App, Application, ApplicationInfo, BackendStopped, CreateRemoteInviteResponse, ExecuteRequest, ExecuteResponse,
+    Failure, GetAppInfoResponse, HostKind, InspectRemoteInviteResponse, ListPeersResponse, NodeInfo, PeerSessionInfo,
+    PingResponse, RemoteActivityEntry, Snapshot, Workflow, WorkflowSummary,
 };
 use strum::IntoEnumIterator;
 use tauri_plugin_decoration::WebviewWindowExt;
@@ -73,6 +73,30 @@ async fn workflows(state: tauri::State<'_, Application>) -> Result<Vec<WorkflowS
 #[specta::specta]
 async fn workflow(state: tauri::State<'_, Application>, id: String) -> Result<Workflow, Failure> {
     state.workflow(id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn execute(
+    state: tauri::State<'_, Application>,
+    instance_id: String,
+    code: String,
+    workflow_id: Option<String>,
+    name: Option<String>,
+    node_id: Option<String>,
+) -> Result<ExecuteResponse, Failure> {
+    state
+        .execute(ExecuteRequest {
+            instance_id,
+            code,
+            workflow_id: workflow_id.unwrap_or_default(),
+            name: name.unwrap_or_default(),
+            filename: None,
+            detach: true,
+            timeout_ms: None,
+            node_id,
+        })
+        .await
 }
 
 #[tauri::command]
@@ -183,6 +207,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             attach,
             workflows,
             workflow,
+            execute,
             desktop_info,
             bridge_token,
             app_info,

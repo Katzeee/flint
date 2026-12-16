@@ -15,9 +15,24 @@ fn local_shell_executes_and_timeout_exits_124_without_killing_task() -> Result<(
     // 1. Synchronous execution succeeds and captures output.
     let res = app.execute(shell_id, &workflow, "Write-Output 'SHELL_OK'", 0)?;
     assert_eq!(res["status"], "succeeded");
+    assert_eq!(res["workflow_id"], workflow);
     assert!(res.get("timed_out").is_none());
     let details = app.details(&workflow, &res, 0)?;
     assert!(details["stdout"].as_str().unwrap().contains("SHELL_OK"), "{details}");
+
+    // 1b. Omitting --workflow-id appends to the built-in default workflow and returns its ID.
+    let default_res = app.call(
+        "exec",
+        &["--instance-id", shell_id, "--code", "Write-Output 'DEFAULT_WF'"],
+        0,
+    )?;
+    assert_eq!(default_res["status"], "succeeded");
+    assert_eq!(default_res["workflow_id"], "default");
+    let default_details = app.details("default", &default_res, 0)?;
+    assert!(
+        default_details["stdout"].as_str().unwrap().contains("DEFAULT_WF"),
+        "{default_details}"
+    );
 
     // 2. Non-zero exit code maps to FAILED without extra exit_code protocol field.
     let failed = app.execute(shell_id, &workflow, "cmd /d /c exit 7", 1)?;

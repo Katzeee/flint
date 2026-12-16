@@ -70,7 +70,7 @@ flint execution --workflow-id <workflow-id> --execution-id 0001 --view full --js
 
 Submit code understood by the selected instance; the example above uses Python. For input selection and PowerShell multiline examples, see `flint exec --help`.
 
-Reuse a workflow ID to group related executions. Query the execution to read recorded stdout, stderr, errors, and status; `--view full` also includes source code.
+Reuse a workflow ID to group related executions. Omitting `--workflow-id` on `flint exec` appends to the built-in `default` (`Quick Run`) workflow, which is created lazily on first use and shared with desktop Quick Run. Query the execution to read recorded stdout, stderr, errors, and status; `--view full` also includes source code.
 
 `exec` waits for completion by default. With `-d` / `--detach`, it returns after submission; exit code 0 means the backend accepted the task. With `--timeout <duration>` (mutually exclusive with `-d`, must be `> 0`), it waits up to that bound and returns `RUNNING` with `"timed_out": true` and exit code `124` without terminating host execution.
 

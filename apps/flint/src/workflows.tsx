@@ -1,24 +1,7 @@
-import {
-  Badge,
-  Box,
-  Callout,
-  Code,
-  EmptyState,
-  Flex,
-  Heading,
-  Icon,
-  IconButton,
-  List,
-  ListDetail,
-  Page,
-  PageBar,
-  Skeleton,
-  Text,
-  Tooltip,
-} from "@cairn/ui";
-import { Check, Copy, RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { Badge, Box, EmptyState, Flex, List, ListDetail, Page, PageBar, Skeleton, Text } from "@cairn/ui";
+import { RefreshCw } from "lucide-react";
 import { readWorkflow, readWorkflows, type App, type Execution, type Workflow } from "./backend.js";
+import { ExecutionOutput, ExecutionStatusBadge } from "./execution.js";
 import { executionPath, navigate, workflowPath } from "./navigation.js";
 import { useResource } from "./resource.js";
 import { Deferred, ErrorNotice, formatDuration, formatTime, workflowSummary } from "./shared.js";
@@ -48,50 +31,12 @@ function PlaceholderRows({
   );
 }
 
-function statusTone(status: string) {
-  return status === "succeeded" ? "success" : status === "failed" ? "danger" : "neutral";
-}
-
-function statusLabel(status: string) {
-  return status.charAt(0).toUpperCase() + status.slice(1);
-}
-
 function appName(apps: readonly App[], id: string) {
   return apps.find((item) => item.instance_id === id)?.registration?.name ?? id;
 }
 
 function executionName(execution: Execution) {
   return execution.name || `Execution ${execution.execution_id}`;
-}
-
-function OutputBlock({ title, children }: Readonly<{ title: string; children: string }>) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(children);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard access can be unavailable in restricted contexts.
-    }
-  };
-  return (
-    <Flex direction="column" gap="2" minWidth="0">
-      <Flex align="center" justify="between" gap="2">
-        <Heading as="h2" size="label" tone="muted">
-          {title}
-        </Heading>
-        <Tooltip content={copied ? "Copied" : `Copy ${title.toLowerCase()}`}>
-          <IconButton aria-label={`Copy ${title.toLowerCase()}`} size="sm" variant="ghost" onClick={() => void copy()}>
-            <Icon glyph={copied ? Check : Copy} size="xs" />
-          </IconButton>
-        </Tooltip>
-      </Flex>
-      <Code aria-label={title} block>
-        {children}
-      </Code>
-    </Flex>
-  );
 }
 
 function ExecutionPage({
@@ -119,9 +64,6 @@ function ExecutionPage({
       </Page.Root>
     );
   }
-  const status = execution.status;
-  const errors = [execution.stderr, execution.traceback].filter(Boolean).join("\n");
-  const silent = !execution.stdout && !errors && !execution.error;
   const meta = [
     appName(apps, execution.instance_id),
     formatTime(execution.started_at),
@@ -138,23 +80,12 @@ function ExecutionPage({
       </PageBar.Root>
       <Page.Content>
         <Flex align="center" gap="3" wrap="wrap" minWidth="0">
-          <Badge tone={statusTone(status)}>{statusLabel(status)}</Badge>
+          <ExecutionStatusBadge status={execution.status} />
           <Text size="label" tone="muted">
             {meta}
           </Text>
         </Flex>
-        {execution.error ? (
-          <Callout.Root tone="danger">
-            <Callout.Body>
-              <Callout.Title>Execution failed</Callout.Title>
-              <Callout.Text>{execution.error.message}</Callout.Text>
-            </Callout.Body>
-          </Callout.Root>
-        ) : null}
-        {execution.stdout ? <OutputBlock title="Output">{execution.stdout}</OutputBlock> : null}
-        {errors ? <OutputBlock title="Error output">{errors}</OutputBlock> : null}
-        {silent ? <Text tone="muted">{status === "running" ? "Running…" : "No output."}</Text> : null}
-        {execution.code != null ? <OutputBlock title="Code">{execution.code}</OutputBlock> : null}
+        <ExecutionOutput execution={execution} showCode />
       </Page.Content>
     </Page.Root>
   );
@@ -191,7 +122,7 @@ function WorkflowPage({
                 key={execution.execution_id}
                 href={`#/${executionPath(workflow.workflow_id, execution.execution_id)}`}
                 description={summary}
-                trailing={<Badge tone={statusTone(execution.status)}>{statusLabel(execution.status)}</Badge>}
+                trailing={<ExecutionStatusBadge status={execution.status} />}
               >
                 {executionName(execution)}
               </List.Item>

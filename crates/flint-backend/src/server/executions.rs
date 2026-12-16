@@ -10,6 +10,26 @@ pub(super) enum PeerExecEvent {
     Finish(HostExecuteResponse),
 }
 
+#[derive(Debug)]
+pub(super) struct SubmittedExecution {
+    pub(super) workflow_id: String,
+    pub(super) execution_id: String,
+    pub(super) completion: oneshot::Receiver<ExecuteResponse>,
+}
+
+impl SubmittedExecution {
+    pub(super) fn running(&self, timed_out: bool) -> ExecuteResponse {
+        ExecuteResponse {
+            workflow_id: self.workflow_id.clone(),
+            execution_id: self.execution_id.clone(),
+            status: ExecutionStatus::Running as i32,
+            traceback: None,
+            error: None,
+            timed_out,
+        }
+    }
+}
+
 pub(super) enum ExecutionSink {
     Workflow {
         backend: BackendHandle,
@@ -57,6 +77,7 @@ impl ExecutionSink {
                 });
                 let response = match persisted {
                     Ok(()) => ExecuteResponse {
+                        workflow_id: workflow,
                         execution_id: execution,
                         status: response.status,
                         traceback: response.traceback,
@@ -64,6 +85,7 @@ impl ExecutionSink {
                         timed_out: false,
                     },
                     Err(error) => ExecuteResponse {
+                        workflow_id: workflow,
                         execution_id: execution,
                         status: ExecutionStatus::Failed as i32,
                         traceback: None,
@@ -142,10 +164,7 @@ pub(super) fn dispatch_local(
 }
 
 /// Validates availability before persisting a workflow entry, then submits execution.
-pub(super) fn execute(
-    backend: &BackendHandle,
-    req: ExecuteRequest,
-) -> Result<(String, oneshot::Receiver<ExecuteResponse>), Failure> {
+pub(super) fn execute(backend: &BackendHandle, req: ExecuteRequest) -> Result<SubmittedExecution, Failure> {
     if req.detach && req.timeout_ms.is_some() {
         return Err(Failure::with_message(
             FailureCode::InvalidArguments,
@@ -209,26 +228,31 @@ pub(super) fn execute(
         }
     }
 
-    let execution_id = backend
-        .0
-        .store
-        .append(&req.workflow_id, &req.instance_id, req.code.clone(), req.name)?;
+    let (workflow_id, execution_id) =
+        backend
+            .0
+            .store
+            .append(&req.workflow_id, &req.instance_id, req.code.clone(), req.name)?;
     let (tx, rx) = oneshot::channel();
     let sink = ExecutionSink::Workflow {
         backend: backend.clone(),
-        workflow: req.workflow_id.clone(),
+        workflow: workflow_id.clone(),
         execution: execution_id.clone(),
         result: tx,
     };
     if let Err(failure) = dispatch_local(backend, &req.instance_id, req.code, req.filename, None, sink) {
-        let _ = backend.0.store.update(&req.workflow_id, &execution_id, |entry| {
+        let _ = backend.0.store.update(&workflow_id, &execution_id, |entry| {
             entry.status = ExecutionStatus::Failed as i32;
             entry.finished_at = Some(now());
             entry.error = Some(failure.clone());
         });
         return Err(failure);
     }
-    Ok((execution_id, rx))
+    Ok(SubmittedExecution {
+        workflow_id,
+        execution_id,
+        completion: rx,
+    })
 }
 
 /// Applies a message from a session's execution channel to the job its request ID names.

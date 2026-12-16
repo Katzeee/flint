@@ -1,8 +1,8 @@
 use super::{Store, StoreError};
-use flint_contracts::protocol::{ExecutionStatus, Failure, FailureCode};
+use flint_contracts::protocol::{DEFAULT_WORKFLOW_ID, DEFAULT_WORKFLOW_NAME, ExecutionStatus, Failure, FailureCode};
 
 fn record(store: &Store, workflow: &str, code: &str) -> String {
-    store.append(workflow, "host", code.into(), code.into()).unwrap()
+    store.append(workflow, "host", code.into(), code.into()).unwrap().1
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn workflow_index_tracks_updates_and_survives_restart() {
         })
         .unwrap();
     for host in ["second-host", "host"] {
-        let execution = store.append(&first, host, "print(2)".into(), "".into()).unwrap();
+        let (_, execution) = store.append(&first, host, "print(2)".into(), "".into()).unwrap();
         store
             .update(&first, &execution, |e| e.set_status(ExecutionStatus::Succeeded))
             .unwrap();
@@ -125,4 +125,33 @@ fn workflow_index_tracks_updates_and_survives_restart() {
     assert_eq!(index[0].instance_ids, ["host", "second-host"]);
     assert_eq!(index[1].workflow_id, second);
     assert_eq!(index[1].execution_count, 0);
+}
+
+#[test]
+fn empty_workflow_id_lazily_creates_and_reuses_default_workflow_on_append_only() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path().into()).unwrap();
+    assert!(store.list().unwrap().is_empty());
+    assert!(matches!(store.load(""), Err(StoreError::InvalidWorkflowId(_))));
+    assert!(matches!(
+        store.execution("", "0001"),
+        Err(StoreError::InvalidWorkflowId(_))
+    ));
+
+    let (wf1, ex1) = store.append("", "shell", "echo 1".into(), "".into()).unwrap();
+    let (wf2, ex2) = store.append("", "unity", "Debug.Log(2);".into(), "".into()).unwrap();
+    assert_eq!(wf1, DEFAULT_WORKFLOW_ID);
+    assert_eq!(wf2, DEFAULT_WORKFLOW_ID);
+    assert_eq!(ex1, "0001");
+    assert_eq!(ex2, "0002");
+
+    let workflow = store.load(DEFAULT_WORKFLOW_ID).unwrap();
+    assert_eq!(workflow.name, DEFAULT_WORKFLOW_NAME);
+    assert_eq!(workflow.execs.len(), 2);
+
+    // Deleting the default workflow file lets the next append recreate it cleanly.
+    std::fs::remove_file(directory.path().join(format!("{DEFAULT_WORKFLOW_ID}.json"))).unwrap();
+    let (wf3, ex3) = store.append("", "shell", "echo 3".into(), "".into()).unwrap();
+    assert_eq!(wf3, DEFAULT_WORKFLOW_ID);
+    assert_eq!(ex3, "0001");
 }

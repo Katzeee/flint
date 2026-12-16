@@ -3,6 +3,7 @@ import { commands, events, type Failure, type Snapshot } from "./generated/bindi
 export type {
   App,
   CreateRemoteInviteResponse,
+  ExecuteResponse_Serialize as ExecuteResponse,
   Failure,
   InspectRemoteInviteResponse,
   ListPeersResponse_Serialize as PeersState,
@@ -54,6 +55,16 @@ export function readWorkflows() {
 
 export function readWorkflow(id: string) {
   return withFailure(commands.workflow(id));
+}
+
+export function executeCode(
+  instanceId: string,
+  code: string,
+  options?: Readonly<{ workflowId?: string | null; name?: string | null; nodeId?: string | null }>,
+) {
+  return withFailure(
+    commands.execute(instanceId, code, options?.workflowId ?? null, options?.name ?? null, options?.nodeId ?? null),
+  );
 }
 
 export function readDesktopInfo() {

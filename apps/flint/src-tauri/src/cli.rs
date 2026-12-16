@@ -212,7 +212,11 @@ print(message)
 struct Execute {
     #[arg(long, allow_hyphen_values = true)]
     instance_id: String,
-    #[arg(long)]
+    #[arg(
+        long,
+        default_value = "",
+        help = "Optional workflow ID; defaults to the built-in Quick Run workflow"
+    )]
     workflow_id: String,
     #[arg(long, default_value = "")]
     name: String,

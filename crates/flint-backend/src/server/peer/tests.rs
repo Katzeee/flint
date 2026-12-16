@@ -168,7 +168,7 @@ async fn full_tls_peer_lifecycle_pause_kills_shell_and_resume_restores() {
     assert!(!b_shell.local);
 
     let wf = a.handle.0.store.create("remote-test".into(), String::new()).unwrap();
-    let (exec_id, done) = executions::execute(
+    let submitted = executions::execute(
         &a.handle,
         ExecuteRequest {
             instance_id: b_shell.instance_id.clone(),
@@ -179,14 +179,14 @@ async fn full_tls_peer_lifecycle_pause_kills_shell_and_resume_restores() {
         },
     )
     .unwrap();
-    let res = done.await.unwrap();
+    let res = submitted.completion.await.unwrap();
     assert_eq!(res.status(), ExecutionStatus::Succeeded, "{res:?}");
-    let record = a.handle.0.store.execution(&wf, &exec_id).unwrap();
+    let record = a.handle.0.store.execution(&wf, &submitted.execution_id).unwrap();
     assert!(record.stdout.contains("HELLO_FROM_B"), "{record:?}");
 
     // 5. Start a long-running Shell on B, then Pause on B -> Shell is terminated & A gets disconnected,
     //    and new RPCs return PeerPaused.
-    let (_long_id, long_done) = executions::execute(
+    let long_done = executions::execute(
         &a.handle,
         ExecuteRequest {
             instance_id: b_shell.instance_id.clone(),
@@ -196,7 +196,8 @@ async fn full_tls_peer_lifecycle_pause_kills_shell_and_resume_restores() {
             ..Default::default()
         },
     )
-    .unwrap();
+    .unwrap()
+    .completion;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let paused = helper::set_paused(&b.handle, true).await.unwrap();
     assert_eq!(paused.state(), PeerState::Paused);
@@ -232,7 +233,7 @@ async fn full_tls_peer_lifecycle_pause_kills_shell_and_resume_restores() {
     let resumed = helper::set_paused(&b.handle, false).await.unwrap();
     assert_eq!(resumed.state(), PeerState::Connected);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let (_resumed_id, resumed_done) = executions::execute(
+    let resumed_done = executions::execute(
         &a.handle,
         ExecuteRequest {
             instance_id: b_shell.instance_id.clone(),
@@ -241,7 +242,8 @@ async fn full_tls_peer_lifecycle_pause_kills_shell_and_resume_restores() {
             ..Default::default()
         },
     )
-    .unwrap();
+    .unwrap()
+    .completion;
     assert_eq!(resumed_done.await.unwrap().status(), ExecutionStatus::Succeeded);
     let after_resume = apps::list(&a.handle, None, Some(invite.peer_id.clone())).await.unwrap();
     assert!(after_resume.iter().any(|app| app.host == "shell"));
@@ -485,7 +487,7 @@ async fn dual_route_instance_requires_explicit_node_and_never_falls_back_after_r
     assert!(ambiguous.is(FailureCode::InvalidArguments), "{ambiguous}");
 
     // 2. Explicit --node <peer_id> routes strictly to Peer B and succeeds.
-    let (_id, done) = executions::execute(
+    let done = executions::execute(
         &a.handle,
         ExecuteRequest {
             instance_id: b_shell_id.clone(),
@@ -495,7 +497,8 @@ async fn dual_route_instance_requires_explicit_node_and_never_falls_back_after_r
             ..Default::default()
         },
     )
-    .unwrap();
+    .unwrap()
+    .completion;
     assert_eq!(done.await.unwrap().status(), ExecutionStatus::Succeeded);
 
     // 3. Revoke Peer B -> explicit --node <peer_id> MUST fail with NodeNotFound, NEVER falling back
@@ -561,7 +564,7 @@ async fn filtered_list_apps_preserves_existing_peer_routes_and_dual_route_disamb
     );
 
     let wf = a.handle.0.store.create("filtered-route".into(), String::new()).unwrap();
-    let (_id, done) = executions::execute(
+    let done = executions::execute(
         &a.handle,
         ExecuteRequest {
             instance_id: b_shell_id.clone(),
@@ -570,7 +573,8 @@ async fn filtered_list_apps_preserves_existing_peer_routes_and_dual_route_disamb
             ..Default::default()
         },
     )
-    .unwrap();
+    .unwrap()
+    .completion;
     assert_eq!(done.await.unwrap().status(), ExecutionStatus::Succeeded);
 
     // With a same-ID direct Bridge present, filtered list must STILL preserve dual-route ambiguity.
@@ -894,7 +898,7 @@ async fn app_info_discovers_peer_route_for_implicit_execution() {
 
     // Omitted --node exec must route immediately via the instance observed by app_info.
     let wf = a.handle.0.store.create("info-route".into(), String::new()).unwrap();
-    let (_id, done) = executions::execute(
+    let done = executions::execute(
         &a.handle,
         ExecuteRequest {
             instance_id: app.instance_id.clone(),
@@ -903,7 +907,8 @@ async fn app_info_discovers_peer_route_for_implicit_execution() {
             ..Default::default()
         },
     )
-    .unwrap();
+    .unwrap()
+    .completion;
     assert_eq!(done.await.unwrap().status(), ExecutionStatus::Succeeded);
 
     // Empty node_id on apps::list must normalize identically to omitted node_id.

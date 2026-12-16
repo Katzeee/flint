@@ -148,7 +148,7 @@ fn workflow_queries_return_records_and_respect_execution_view() -> Result<()> {
     let store = Store::open(directory.path().join("workflows"))?;
     let workflow = store.create("API 场景".into(), "protocol queries".into())?;
     let code = "print('details')";
-    let execution = store.append(&workflow, "query-host", code.into(), "capture".into())?;
+    let (_, execution) = store.append(&workflow, "query-host", code.into(), "capture".into())?;
     store.update(&workflow, &execution, |entry| {
         entry.set_status(ExecutionStatus::Succeeded);
     })?;
