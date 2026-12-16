@@ -56,7 +56,7 @@ flint bridge token --json
 
 In the remote application's Bridge connection settings, enter one of those addresses, the port, and the token. Remote applications appear in apps with their instance name, host kind, and PID; previews, focus, and attach act only on this machine's processes.
 
-The desktop and the CLI share the backend's application discovery, inspection, and window switching. Use `flint apps info --help` and `flint apps focus --help` to inspect or focus a local application by PID. Information queries return process identity and window metadata without capturing an image. Request a preview explicitly when visual context is needed; image capture failure leaves the process information available and includes the reason. Minimized and headless processes remain discoverable. Inspection does not restore windows; window switching is an explicit action. Unity asset import workers are internal editor processes and are excluded from discovery.
+The desktop and the CLI share the backend's application discovery, inspection, and window switching. Use `flint apps info --help` and `flint apps focus --help` to inspect or focus a local application by PID. Information queries return process identity and window metadata without capturing an image. Request a preview explicitly when visual context is needed; image capture failure leaves the process information available and includes the reason. Minimized and headless processes remain discoverable. Inspection does not restore windows; window switching is an explicit action. Unity subprocesses (such as asset import workers) are internal editor processes and are excluded from discovery.
 
 ## Execute and inspect
 

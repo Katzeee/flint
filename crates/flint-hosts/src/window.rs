@@ -165,8 +165,7 @@ mod platform {
         1
     }
 
-    fn find(pid: u32) -> Result<HWND> {
-        let _dpi = PerMonitorDpi::enter();
+    fn find(_dpi: &PerMonitorDpi, pid: u32) -> Result<HWND> {
         let mut search = Search {
             pid,
             hwnd: null_mut(),
@@ -180,7 +179,8 @@ mod platform {
     }
 
     pub fn focus(pid: u32) -> Result<()> {
-        let hwnd = find(pid)?;
+        let dpi = PerMonitorDpi::enter();
+        let hwnd = find(&dpi, pid)?;
         unsafe {
             if IsIconic(hwnd) != 0 {
                 ShowWindowAsync(hwnd, SW_RESTORE);
@@ -221,7 +221,8 @@ mod platform {
     }
 
     pub fn window_info(pid: u32) -> Option<WindowInfo> {
-        let hwnd = find(pid).ok()?;
+        let dpi = PerMonitorDpi::enter();
+        let hwnd = find(&dpi, pid).ok()?;
         let title = unsafe {
             let mut buffer = vec![0u16; (GetWindowTextLengthW(hwnd).max(0) + 1) as usize];
             let count = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
@@ -233,8 +234,7 @@ mod platform {
         })
     }
 
-    pub(super) fn window_bounds(hwnd: HWND) -> Result<(i32, i32)> {
-        let _dpi = PerMonitorDpi::enter();
+    pub(super) fn window_bounds(_dpi: &PerMonitorDpi, hwnd: HWND) -> Result<(i32, i32)> {
         let mut rect = RECT::default();
         unsafe {
             ensure!(GetWindowRect(hwnd, &mut rect) != 0, "window bounds are unavailable");
@@ -243,12 +243,12 @@ mod platform {
     }
 
     pub fn capture(pid: u32) -> Result<Vec<u8>> {
-        let _dpi = PerMonitorDpi::enter();
-        let hwnd = find(pid)?;
+        let dpi = PerMonitorDpi::enter();
+        let hwnd = find(&dpi, pid)?;
         unsafe {
             ensure!(IsIconic(hwnd) == 0, "window is minimized");
             ensure!(IsHungAppWindow(hwnd) == 0, "application is not responding");
-            let (width, height) = window_bounds(hwnd)?;
+            let (width, height) = window_bounds(&dpi, hwnd)?;
             ensure!(
                 width > 0
                     && height > 0

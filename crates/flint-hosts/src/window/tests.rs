@@ -125,5 +125,6 @@ fn window_bounds_returns_physical_pixels_from_dpi_unaware_thread() {
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
     }
-    assert_eq!(platform::window_bounds(window.0).unwrap(), (320, 240));
+    let dpi = platform::PerMonitorDpi::enter();
+    assert_eq!(platform::window_bounds(&dpi, window.0).unwrap(), (320, 240));
 }
