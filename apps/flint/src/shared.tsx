@@ -1,6 +1,5 @@
 import { Callout, Flex, Spinner, Text } from "@cairn/ui";
 import { useEffect, useState, type ReactNode } from "react";
-import type { WorkflowSummary } from "./backend.js";
 
 export function ErrorNotice({ error, retry }: Readonly<{ error: string; retry?: () => void }>) {
   if (!error) return null;
@@ -39,26 +38,47 @@ export function Loading({ children = "Loading" }: Readonly<{ children?: ReactNod
 }
 
 const compactTime: Intl.DateTimeFormatOptions = { dateStyle: "short", timeStyle: "short" };
+const shortDate: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
+const shortDateWithYear: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", year: "numeric" };
 
 export function formatTime(value: string, options: Intl.DateTimeFormatOptions = compactTime) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, options);
 }
 
-export function formatDuration(startedAt: string, finishedAt?: string | null): string | null {
-  if (!finishedAt) return null;
-  const elapsed = new Date(finishedAt).getTime() - new Date(startedAt).getTime();
-  if (!Number.isFinite(elapsed) || elapsed < 0) return null;
-  if (elapsed < 1000) return `${Math.round(elapsed)}ms`;
-  const seconds = elapsed / 1000;
+export function formatRelativeTime(value: string, now = Date.now()): string {
+  const date = new Date(value);
+  const timestamp = date.getTime();
+  if (Number.isNaN(timestamp)) return value;
+  const elapsed = now - timestamp;
+  if (elapsed < 0) return formatTime(value);
+  if (elapsed < 45_000) return "Just now";
+  const minutes = Math.round(elapsed / 60_000);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(elapsed / 3_600_000);
+  if (hours < 24) return `${hours}h ago`;
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const targetDay = new Date(date);
+  targetDay.setHours(0, 0, 0, 0);
+  const days = Math.round((today.getTime() - targetDay.getTime()) / 86_400_000);
+  if (days <= 1) return "Yesterday";
+  if (days < 7) return `${days}d ago`;
+  const sameYear = date.getFullYear() === new Date(now).getFullYear();
+  return date.toLocaleDateString(undefined, sameYear ? shortDate : shortDateWithYear);
+}
+
+export function formatElapsed(elapsedMs: number): string | null {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return null;
+  if (elapsedMs < 1000) return `${Math.round(elapsedMs)}ms`;
+  const seconds = elapsedMs / 1000;
   if (seconds < 60) return `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)}s`;
   const minutes = Math.floor(seconds / 60);
   const rem = Math.round(seconds % 60);
   return rem > 0 ? `${minutes}m ${rem}s` : `${minutes}m`;
 }
 
-export function workflowSummary(workflow: WorkflowSummary) {
-  const count = workflow.execution_count;
-  const updated = formatTime(workflow.updated_at);
-  return `${count} ${count === 1 ? "execution" : "executions"} · ${updated}`;
+export function formatDuration(startedAt: string, finishedAt?: string | null): string | null {
+  if (!finishedAt) return null;
+  return formatElapsed(new Date(finishedAt).getTime() - new Date(startedAt).getTime());
 }

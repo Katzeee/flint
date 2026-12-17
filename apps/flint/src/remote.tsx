@@ -3,7 +3,7 @@ import {
   Badge,
   Button,
   Callout,
-  Code,
+  CodeBlock,
   Field,
   FieldLabel,
   Flex,
@@ -329,9 +329,9 @@ export function Remote({
                 <Callout.Body>
                   <Callout.Title>Invite created (expires {formatTime(createdInvite.expires_at)})</Callout.Title>
                   <Flex direction="column" gap="2" minWidth="0">
-                    <Code block aria-label="One-time invite">
+                    <CodeBlock wrap aria-label="One-time invite">
                       {createdInvite.invite}
-                    </Code>
+                    </CodeBlock>
                     <Flex align="center" gap="3" wrap="wrap">
                       <Button size="sm" variant="secondary" onClick={() => void handleCopyInvite()}>
                         <Icon glyph={Copy} size="sm" />

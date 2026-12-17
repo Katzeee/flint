@@ -32,13 +32,13 @@ import {
 import { ExecutionOutput, ExecutionStatusBadge } from "./execution.js";
 import { appPath, executionPath, navigate, workflowPath, type Route } from "./navigation.js";
 import { messageOf, useResource } from "./resource.js";
-import { ErrorNotice, Loading, formatDuration, workflowSummary } from "./shared.js";
+import { ErrorNotice, Loading, formatDuration } from "./shared.js";
 import { loadWindowPreview } from "./window-preview.js";
 import { hostNames as generatedHostNames } from "./generated/bindings.js";
 
 const hostNames: Readonly<Record<string, string>> = generatedHostNames;
 // eslint-disable-next-line cairn/no-raw-visual-values -- Preview tile minimum width is a Flint layout choice.
-const cardColumns = "repeat(auto-fill, minmax(min(100%, 260px), 1fr))";
+const cardColumns = "repeat(auto-fill, minmax(min(100%, 220px), 1fr))";
 
 type Connection = "ready" | "connecting" | "not_connected";
 
@@ -112,12 +112,12 @@ function ApplicationCard({
     }
   };
   return (
-    <Card as="article">
+    <Card as="article" size="sm">
       <Card.Media>
         <Image
           src={previewImage(preview.data)}
           alt=""
-          aspectRatio="16/10"
+          aspectRatio="16/9"
           fit="contain"
           fallback={
             <>
@@ -135,8 +135,8 @@ function ApplicationCard({
           }
         />
       </Card.Media>
-      <Flex direction="column" gap="2" minWidth="0">
-        <Heading as="h3" size="body-large" truncate title={title}>
+      <Flex direction="column" gap="1" minWidth="0">
+        <Heading as="h3" size="body" truncate title={title}>
           <Card.Link href={`#/${path}`}>{title}</Card.Link>
         </Heading>
         <Flex align="center" justify="between" gap="2" minWidth="0">
@@ -181,7 +181,7 @@ function ApplicationGroup({
         <Badge>{count}</Badge>
         {loading ? <Spinner size="sm" aria-label={`Updating ${title.toLowerCase()}`} /> : null}
       </Flex>
-      <Grid columns={cardColumns} gap="4">
+      <Grid columns={cardColumns} gap="3">
         {children}
       </Grid>
     </Flex>
@@ -390,7 +390,7 @@ function ApplicationDetail({
                   key={app.instance_id}
                   src={previewImage(preview.data)}
                   alt={`Window preview of ${hostWindow?.title || name}`}
-                  aspectRatio="16/10"
+                  aspectRatio="16/9"
                   fit="contain"
                   loading="eager"
                   fallback={
@@ -466,7 +466,7 @@ function ApplicationDetail({
                       <List.Item
                         key={record.workflow_id}
                         href={`#/${workflowPath(record.workflow_id)}`}
-                        description={workflowSummary(record)}
+                        description={record.description || undefined}
                       >
                         {record.name || "Untitled workflow"}
                       </List.Item>

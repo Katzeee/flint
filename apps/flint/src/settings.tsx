@@ -1,4 +1,18 @@
-import { AlertDialog, Button, Code, Flex, List, Page, PageBar, Select, Status, type CairnAppearance } from "@cairn/ui";
+import {
+  AlertDialog,
+  Button,
+  Code,
+  Flex,
+  Icon,
+  List,
+  Page,
+  PageBar,
+  SegmentedControl,
+  Status,
+  Tooltip,
+  type CairnAppearance,
+} from "@cairn/ui";
+import { Monitor, Moon, Sun } from "lucide-react";
 import { useState } from "react";
 import { type BackendStatus, readBridgeToken, readDesktopInfo } from "./backend.js";
 import { useResource } from "./resource.js";
@@ -46,14 +60,28 @@ export function Settings({
         <List.Section title="Appearance">
           <List.Item
             control={
-              <Select.Root value={appearance} onValueChange={(value) => onAppearanceChange(value as CairnAppearance)}>
-                <Select.Trigger />
-                <Select.Content>
-                  <Select.Item value="inherit">System</Select.Item>
-                  <Select.Item value="light">Light</Select.Item>
-                  <Select.Item value="dark">Dark</Select.Item>
-                </Select.Content>
-              </Select.Root>
+              <SegmentedControl.Root
+                aria-label="Theme"
+                size="sm"
+                value={appearance}
+                onValueChange={(value) => onAppearanceChange(value as CairnAppearance)}
+              >
+                <Tooltip content="System">
+                  <SegmentedControl.Item aria-label="System" value="inherit">
+                    <Icon glyph={Monitor} size="sm" />
+                  </SegmentedControl.Item>
+                </Tooltip>
+                <Tooltip content="Light">
+                  <SegmentedControl.Item aria-label="Light" value="light">
+                    <Icon glyph={Sun} size="sm" />
+                  </SegmentedControl.Item>
+                </Tooltip>
+                <Tooltip content="Dark">
+                  <SegmentedControl.Item aria-label="Dark" value="dark">
+                    <Icon glyph={Moon} size="sm" />
+                  </SegmentedControl.Item>
+                </Tooltip>
+              </SegmentedControl.Root>
             }
           >
             Theme
