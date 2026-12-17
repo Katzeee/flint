@@ -63,8 +63,35 @@ fn executable_names_map_to_expected_hosts() {
         HostKind::from_executable(OsStr::new("houdinifx.exe")),
         Some(HostKind::Houdini)
     );
+    assert_eq!(
+        HostKind::from_executable(OsStr::new("UnrealEditor.exe")),
+        Some(HostKind::Unreal)
+    );
+    assert_eq!(
+        HostKind::from_executable(OsStr::new("UnrealEditor-Win64-DebugGame.exe")),
+        Some(HostKind::Unreal)
+    );
+    assert_eq!(
+        HostKind::from_executable(OsStr::new("UE4Editor.exe")),
+        Some(HostKind::Unreal)
+    );
+    assert_eq!(HostKind::from_executable(OsStr::new("UnrealEditor-Cmd.exe")), None);
     assert_eq!(HostKind::from_executable(OsStr::new("UnityCrashHandler64.exe")), None);
     assert_eq!(HostKind::from_executable(OsStr::new("helper.exe")), None);
+}
+
+#[test]
+fn unreal_child_subprocesses_are_excluded_by_process_tree() {
+    let fixtures = vec![
+        fixture(100, None, 10, "EpicGamesLauncher.exe"),
+        fixture(200, Some(100), 20, "UnrealEditor.exe"),
+        fixture(201, Some(200), 21, "UnrealEditor.exe"),
+        fixture(300, Some(100), 25, "UnrealEditor.exe"),
+    ];
+    assert_eq!(
+        discover_fixtures(fixtures),
+        vec![(200, HostKind::Unreal), (300, HostKind::Unreal)]
+    );
 }
 
 #[test]

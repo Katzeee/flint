@@ -9,11 +9,12 @@ pub(crate) fn attach(plan: &CpythonPlan, report_path: &Path) -> Result<()> {
     unsafe {
         // Injecting this library just changed the module list, so an immediate
         // enumeration can miss the interpreter; retry until it is found and
-        // initialized. The runtime may be a python3NN.dll or a statically
-        // linked python.exe, so it is located by the export it provides.
+        // initialized. Match PyRun_SimpleString so Limited API shims such as
+        // python3.dll (which export Py_IsInitialized but not PyRun_SimpleString)
+        // are skipped in favor of the full CPython runtime DLL or executable.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let python = loop {
-            if let Some(python) = module_with_export(c"Py_IsInitialized") {
+            if let Some(python) = module_with_export(c"PyRun_SimpleString") {
                 let is_initialized: unsafe extern "C" fn() -> i32 = transmute(export(python, b"Py_IsInitialized\0")?);
                 if is_initialized() != 0 {
                     break python;

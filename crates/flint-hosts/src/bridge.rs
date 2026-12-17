@@ -115,6 +115,10 @@ pub(crate) fn bridge(host: HostKind) -> HostBridge {
             }
         }
         HostKind::Unity => unity(),
+        HostKind::Unreal => HostBridge {
+            install: None,
+            attach: Some(python::attach("flint_bridge.unreal")),
+        },
         HostKind::StandalonePython => HostBridge {
             install: None,
             attach: Some(python::attach("flint_bridge.standalone_python")),

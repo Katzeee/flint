@@ -17,6 +17,7 @@ pub enum HostKind {
     Blender,
     Houdini,
     Unity,
+    Unreal,
     StandalonePython,
     StandaloneCsharp,
     Shell,
@@ -30,6 +31,7 @@ impl HostKind {
             Self::Blender => "Blender",
             Self::Houdini => "Houdini",
             Self::Unity => "Unity",
+            Self::Unreal => "Unreal Engine",
             Self::StandalonePython => "Python",
             Self::StandaloneCsharp => "C#",
             Self::Shell => "Shell",
@@ -53,12 +55,17 @@ impl HostKind {
             Some(Self::Houdini)
         } else if name.eq_ignore_ascii_case("unity.exe") {
             Some(Self::Unity)
+        } else if name.eq_ignore_ascii_case("unrealeditor.exe")
+            || name.eq_ignore_ascii_case("unrealeditor-win64-debuggame.exe")
+            || name.eq_ignore_ascii_case("ue4editor.exe")
+        {
+            Some(Self::Unreal)
         } else {
             None
         }
     }
 
     pub(crate) fn excludes_same_host_children(self) -> bool {
-        matches!(self, Self::Unity)
+        matches!(self, Self::Unity | Self::Unreal)
     }
 }

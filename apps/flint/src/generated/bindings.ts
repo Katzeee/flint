@@ -35,7 +35,7 @@ export const events = {
 };
 
 /* Constants */
-export const hostNames = {"blender":"Blender","houdini":"Houdini","max":"3ds Max","maya":"Maya","shell":"Shell","standalone_csharp":"C#","standalone_python":"Python","unity":"Unity"} as const;
+export const hostNames = {"blender":"Blender","houdini":"Houdini","max":"3ds Max","maya":"Maya","shell":"Shell","standalone_csharp":"C#","standalone_python":"Python","unity":"Unity","unreal":"Unreal Engine"} as const;
 
 /* Types */
 /**  A host application as listed: its registration, its discovered process, or both, joined by instance ID. */
