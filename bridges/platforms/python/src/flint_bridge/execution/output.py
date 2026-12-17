@@ -1,4 +1,4 @@
-import threading
+import _thread
 
 
 class ThreadScopedTextProxy:
@@ -11,10 +11,10 @@ class ThreadScopedTextProxy:
     def __init__(self, original, capture):
         self._original = original
         self._capture = capture
-        self._owner = threading.get_ident()
+        self._owner = _thread.get_ident()
 
     def _stream(self):
-        return self._capture if threading.get_ident() == self._owner else self._original
+        return self._capture if _thread.get_ident() == self._owner else self._original
 
     def write(self, text):
         return self._stream().write(text)

@@ -3,7 +3,16 @@ use super::*;
 #[test]
 fn every_declaration_builds() {
     for host in HostKind::iter() {
-        bridge(host);
+        let declaration = bridge(host);
+        if let Some(attach) = declaration.attach {
+            if let PlatformEntry::Python(entry) = attach.entry {
+                let expected = format!("{}/__init__.py", entry.module().replace('.', "/"));
+                assert!(
+                    attach.layout.files().any(|(path, _)| path == expected),
+                    "Python attach entry {expected} missing from staged layout for {host}"
+                );
+            }
+        }
     }
     for platform in Platform::iter() {
         platform.install();

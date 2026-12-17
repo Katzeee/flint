@@ -87,8 +87,11 @@ fn attaches_an_unreal_editor_and_executes_on_the_game_thread() -> Result<()> {
     let script = app.directory.join("unreal_ops.py");
     fs::write(
         &script,
-        r#"import unreal
+        r#"import threading, unreal
 
+assert threading.current_thread() is threading.main_thread(), (
+    f"expected main thread, got {threading.current_thread()} vs {threading.main_thread()}"
+)
 print("ENGINE:", unreal.SystemLibrary.get_engine_version())
 sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
 before = len(sub.get_all_level_actors())

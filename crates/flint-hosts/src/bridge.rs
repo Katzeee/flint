@@ -55,7 +55,7 @@ pub(crate) fn bridge(host: HostKind) -> HostBridge {
                     .file("flint/scripts/flint_maya.py", bridges!("hosts/maya/flint_maya.py"))
                     .merge(python_library("flint/scripts")),
             )),
-            attach: Some(python::attach("flint_bridge.maya")),
+            attach: Some(python::attach(host)),
         },
         HostKind::Max => HostBridge {
             install: cfg!(windows).then(|| {
@@ -84,7 +84,7 @@ pub(crate) fn bridge(host: HostKind) -> HostBridge {
                         .merge(python_library("Flint.bundle/Contents/Python")),
                 )
             }),
-            attach: Some(python::attach("flint_bridge.max")),
+            attach: Some(python::attach(host)),
         },
         HostKind::Blender => HostBridge {
             install: Some(Install::zip(
@@ -92,7 +92,7 @@ pub(crate) fn bridge(host: HostKind) -> HostBridge {
                     .file("flint_blender/__init__.py", bridges!("hosts/blender/addon/__init__.py"))
                     .merge(python_library("flint_blender")),
             )),
-            attach: Some(python::attach("flint_bridge.blender")),
+            attach: Some(python::attach(host)),
         },
         HostKind::Houdini => {
             let mut layout = Layout::default()
@@ -111,17 +111,17 @@ pub(crate) fn bridge(host: HostKind) -> HostBridge {
             }
             HostBridge {
                 install: Some(Install::zip(layout)),
-                attach: Some(python::attach("flint_bridge.houdini")),
+                attach: Some(python::attach(host)),
             }
         }
         HostKind::Unity => unity(),
         HostKind::Unreal => HostBridge {
             install: None,
-            attach: Some(python::attach("flint_bridge.unreal")),
+            attach: Some(python::attach(host)),
         },
         HostKind::StandalonePython => HostBridge {
             install: None,
-            attach: Some(python::attach("flint_bridge.standalone_python")),
+            attach: Some(python::attach(host)),
         },
         HostKind::StandaloneCsharp | HostKind::Shell => HostBridge {
             install: None,

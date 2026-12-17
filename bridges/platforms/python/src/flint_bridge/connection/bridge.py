@@ -13,10 +13,26 @@ def _settings_payload(address, port, name, token):
 
 
 class Bridge:
-    def __init__(self, capabilities, host, address, port, name, token=""):
+    def __init__(
+        self,
+        capabilities,
+        host,
+        address,
+        port,
+        name,
+        token="",
+        register_shutdown=None,
+        on_shutdown=None,
+    ):
         self.host = host
         self._scheduler = capabilities.scheduler
+        self._core = None
+        self._on_shutdown = on_shutdown
+        self._in_shutdown = False
+        self._unregister_shutdown = None
         try:
+            if register_shutdown is not None:
+                self._unregister_shutdown = register_shutdown(self._handle_shutdown)
             self._core = NativeCore(
                 {
                     "host": host,
@@ -26,8 +42,24 @@ class Bridge:
                 capabilities,
             )
         except BaseException:
+            self._release_shutdown()
             self._scheduler.close()
             raise
+
+    def _handle_shutdown(self):
+        if self._core is None or self._on_shutdown is None:
+            return
+        self._in_shutdown = True
+        try:
+            self._on_shutdown(self)
+        finally:
+            self._in_shutdown = False
+
+    def _release_shutdown(self):
+        unregister = self._unregister_shutdown
+        self._unregister_shutdown = None
+        if unregister is not None and not self._in_shutdown:
+            unregister()
 
     @property
     def address(self):
@@ -74,6 +106,7 @@ class Bridge:
         if not self._core.stop():
             return False
         self._core.destroy()
+        self._release_shutdown()
         self._scheduler.close()
         return True
 

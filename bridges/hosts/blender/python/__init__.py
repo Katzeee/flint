@@ -2,12 +2,12 @@ from .. import BridgeManager
 from ..execution.executor import CodeExecutor
 from ..execution.capabilities import ExecutionCapabilities
 
-import threading
-
 from .scheduler import BlenderTimerQueue
 
 
 def create_scheduler():
+    import threading
+
     if threading.current_thread() is not threading.main_thread():
         raise RuntimeError("Connect the Blender Bridge on Blender's main thread")
     import bpy

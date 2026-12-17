@@ -64,8 +64,8 @@ pub(crate) unsafe fn export(module: HMODULE, name: &[u8]) -> Result<*const ()> {
     }
 }
 
-/// Find a loaded module by an exported symbol, independently of its file name.
-pub(crate) unsafe fn module_with_export(name: &CStr) -> Option<HMODULE> {
+/// Scan loaded modules in this process and return the first match produced by `predicate`.
+pub(crate) unsafe fn find_module_by<T>(mut predicate: impl FnMut(HMODULE) -> Option<T>) -> Option<T> {
     let process = GetCurrentProcess();
     let mut needed = 0u32;
     if EnumProcessModules(process, null_mut(), 0, &mut needed) == 0 || needed == 0 {
@@ -78,7 +78,8 @@ pub(crate) unsafe fn module_with_export(name: &CStr) -> Option<HMODULE> {
     }
     modules
         .into_iter()
-        .find(|&module| !module.is_null() && GetProcAddress(module, name.as_ptr().cast()).is_some())
+        .filter(|module| !module.is_null())
+        .find_map(&mut predicate)
 }
 
 /// The base names of every module currently loaded in this process, for

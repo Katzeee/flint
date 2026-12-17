@@ -1,8 +1,6 @@
 """Schedulers that run Bridge callbacks on a host's execution thread."""
 
 from collections import deque
-import queue
-import threading
 
 from ..qt import resolve_qt
 
@@ -11,6 +9,9 @@ class WorkerThread:
     """A dedicated execution thread for hosts without an application loop."""
 
     def __init__(self):
+        import queue
+        import threading
+
         self._callbacks = queue.Queue()
         threading.Thread(target=self._serve, name="flint-execution", daemon=True).start()
 
@@ -36,6 +37,8 @@ class CallbackQueue:
 
     def drain(self):
         for _ in range(len(self._callbacks)):
+            if not self._callbacks:
+                break
             self._callbacks.popleft()()
 
     def close(self):

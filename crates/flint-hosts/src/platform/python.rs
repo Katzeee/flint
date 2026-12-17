@@ -3,6 +3,7 @@
 
 use super::PlatformEntry;
 use crate::{
+    HostKind,
     bridge::Attach,
     layout::{CORE, Layout, NATIVE_CORE, PYTHON_LIBRARY, join},
 };
@@ -14,7 +15,13 @@ use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Entry {
-    pub module: &'static str,
+    pub host: HostKind,
+}
+
+impl Entry {
+    pub(crate) fn module(&self) -> String {
+        format!("flint_bridge.{}", self.host)
+    }
 }
 
 pub(super) fn library(root: &str) -> Layout {
@@ -23,18 +30,18 @@ pub(super) fn library(root: &str) -> Layout {
         .file(&join(root, &format!("flint_bridge/{CORE}")), NATIVE_CORE)
 }
 
-/// Attach imports `module` from the Python library staged as the import root.
-pub(crate) fn attach(module: &'static str) -> Attach {
+/// Attach imports the host's module from the Python library staged as the import root.
+pub(crate) fn attach(host: HostKind) -> Attach {
     Attach {
         layout: library(""),
-        entry: PlatformEntry::Python(Entry { module }),
+        entry: PlatformEntry::Python(Entry { host }),
     }
 }
 
 pub(super) fn plan(entry: &Entry, root: &Path, settings: HostSettings) -> RuntimePlan {
     RuntimePlan::Cpython(CpythonPlan {
         import_root: root.to_path_buf(),
-        module: entry.module.into(),
+        module: entry.module(),
         settings,
     })
 }

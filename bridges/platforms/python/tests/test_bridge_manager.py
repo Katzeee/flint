@@ -9,11 +9,26 @@ from flint_bridge import BridgeManager
 @pytest.fixture
 def integration(monkeypatch):
     class FakeBridge:
-        def __init__(self, capabilities, host, address, port, name, token):
+        def __init__(
+            self,
+            capabilities,
+            host,
+            address,
+            port,
+            name,
+            token,
+            register_shutdown=None,
+            on_shutdown=None,
+        ):
             self.capabilities = capabilities
             self.host, self.address, self.port = host, address, port
             self.name, self.token = name, token
             self.instance_id = "instance-1"
+            self.busy = False
+            self._on_shutdown = on_shutdown
+            self._unregister_shutdown = (
+                register_shutdown(lambda: self._on_shutdown(self)) if register_shutdown is not None else None
+            )
 
         def apply_settings(self, address, port, name, token):
             self.address, self.port, self.name, self.token = address, port, name, token
@@ -25,6 +40,11 @@ def integration(monkeypatch):
             return True
 
         def stop(self):
+            if self.busy:
+                return False
+            if self._unregister_shutdown is not None:
+                unregister, self._unregister_shutdown = self._unregister_shutdown, None
+                unregister()
             return True
 
     monkeypatch.setattr("flint_bridge.connection.bridge_manager.Bridge", FakeBridge)
@@ -90,3 +110,31 @@ def test_attach_timeout_reports_running_initialization_without_discarding_it(mon
         for worker in workers:
             worker.join(3)
     assert owner.current() is not None
+
+
+def test_shutdown_hook_disconnects_only_its_own_idle_instance(integration):
+    callbacks, unregistered = [], []
+
+    def register_shutdown(callback):
+        callbacks.append(callback)
+        return lambda: unregistered.append(callback)
+
+    owner = BridgeManager(
+        integration.host, integration.create_execution, integration.dispatch_initialization, register_shutdown
+    )
+    first = owner.connect()
+    first.busy = True
+    callbacks[0]()
+    assert owner.current() is first
+    assert unregistered == []
+
+    first.busy = False
+    callbacks[0]()
+    assert owner.current() is None
+    assert unregistered == [callbacks[0]]
+
+    second = owner.connect()
+    # A late callback from the previous Bridge must not disconnect its replacement.
+    callbacks[0]()
+    assert owner.current() is second
+    assert owner.disconnect()

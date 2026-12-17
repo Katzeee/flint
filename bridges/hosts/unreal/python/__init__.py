@@ -11,7 +11,7 @@ def create_scheduler():
         raise RuntimeError("The Unreal Bridge requires an Unreal Editor process")
     if not hasattr(unreal, "register_ticker_callback"):
         raise RuntimeError("Unreal Python runtime does not expose unreal.register_ticker_callback")
-    return UnrealTickerQueue(unreal, on_shutdown=lambda: manager.disconnect())
+    return UnrealTickerQueue(unreal)
 
 
 def dispatch_initialization(callback):
@@ -20,12 +20,24 @@ def dispatch_initialization(callback):
 
     if not hasattr(unreal, "register_ticker_callback"):
         raise RuntimeError("Unreal Python runtime does not expose unreal.register_ticker_callback")
+    pending = []
 
     def once(_delta_time):
+        if pending:
+            unreal.unregister_ticker_callback(pending.pop())
         callback()
         return False
 
-    unreal.register_ticker_callback(once, 0.0)
+    pending.append(unreal.register_ticker_callback(once, 0.0))
+
+
+def register_shutdown(callback):
+    import unreal
+
+    if not hasattr(unreal, "register_python_shutdown_callback"):
+        return lambda: None
+    handle = unreal.register_python_shutdown_callback(callback)
+    return lambda: unreal.unregister_python_shutdown_callback(handle)
 
 
 def create_execution():
@@ -34,4 +46,4 @@ def create_execution():
     return ExecutionCapabilities(CodeExecutor({"unreal": unreal}), create_scheduler())
 
 
-manager = BridgeManager("unreal", create_execution, dispatch_initialization)
+manager = BridgeManager("unreal", create_execution, dispatch_initialization, register_shutdown)

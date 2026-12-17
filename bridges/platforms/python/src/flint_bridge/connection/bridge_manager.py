@@ -1,17 +1,87 @@
 """Manage a host's Bridge using the execution and scheduling it supplies."""
 
+import _thread
 from dataclasses import dataclass
-from concurrent.futures import Future, TimeoutError as WaitTimeout
 import sys
-import threading
 import time
-from typing import Callable
+from typing import Callable, Optional
 
 from ..execution.capabilities import ExecutionCapabilities
-from .bridge import Bridge
 
 _SERVICE = "_flint_bridge_service"
 _LOCK = "_flint_bridge_lifecycle_lock"
+
+# Loaded lazily on first Bridge creation so importing a host module during
+# attach does not import `threading` before the host's main thread runs.
+Bridge = None
+
+
+def _bridge_class():
+    global Bridge
+    if Bridge is None:
+        from .bridge import Bridge as bridge_cls
+
+        Bridge = bridge_cls
+    return Bridge
+
+
+def _lifecycle_lock():
+    import threading
+
+    return sys.__dict__.setdefault(_LOCK, threading.RLock())
+
+
+class _PendingAttempt:
+    """Thread-safe one-shot latch using `_thread` so waiting avoids importing `threading`."""
+
+    def __init__(self):
+        self._guard = _thread.allocate_lock()
+        self._done = _thread.allocate_lock()
+        self._done.acquire()
+        self._state = "pending"
+        self._result = None
+        self._error = None
+
+    def start(self):
+        with self._guard:
+            if self._state != "pending":
+                return False
+            self._state = "running"
+            return True
+
+    def set_result(self, value):
+        with self._guard:
+            self._result = value
+            self._state = "finished"
+        self._done.release()
+
+    def set_exception(self, error):
+        with self._guard:
+            self._error = error
+            self._state = "finished"
+        self._done.release()
+
+    def cancel(self):
+        with self._guard:
+            if self._state != "pending":
+                return False
+            self._state = "cancelled"
+            return True
+
+    def done(self):
+        with self._guard:
+            return self._state == "finished"
+
+    def wait(self, timeout):
+        if not self._done.acquire(True, max(0.0, timeout)):
+            return False
+        self._done.release()
+        return True
+
+    def outcome(self):
+        if self._error is not None:
+            raise self._error
+        return self._result
 
 
 @dataclass(frozen=True)
@@ -21,6 +91,7 @@ class BridgeManager:
     host: str
     create_execution: Callable[[], ExecutionCapabilities]
     dispatch_initialization: Callable[[Callable[[], None]], None]
+    register_shutdown: Optional[Callable[[Callable[[], None]], Callable[[], None]]] = None
 
     def connect(self, address="127.0.0.1", port=None, name=None, token=""):
         """Reuse a matching Bridge or bind this host's execution capabilities.
@@ -28,8 +99,7 @@ class BridgeManager:
         None selects this machine's Bridge port; an empty token presents this
         machine's Bridge token.
         """
-        lock = sys.__dict__.setdefault(_LOCK, threading.RLock())
-        with lock:
+        with _lifecycle_lock():
             current = getattr(sys, _SERVICE, None)
             if current is not None:
                 current.check_running()
@@ -37,14 +107,22 @@ class BridgeManager:
                     raise RuntimeError("Disconnect the existing bridge before changing its endpoint, token, or host")
                 return current
             capabilities = self.create_execution()
-            bridge = Bridge(capabilities, self.host, address, port, self.host if name is None else name, token)
+            bridge = _bridge_class()(
+                capabilities,
+                self.host,
+                address,
+                port,
+                self.host if name is None else name,
+                token,
+                register_shutdown=self.register_shutdown,
+                on_shutdown=self._disconnect_instance,
+            )
             setattr(sys, _SERVICE, bridge)
             return bridge
 
     def configure(self, address="127.0.0.1", port=None, name=None, token=""):
         """Apply settings without replacing the existing execution adapter."""
-        lock = sys.__dict__.setdefault(_LOCK, threading.RLock())
-        with lock:
+        with _lifecycle_lock():
             current = getattr(sys, _SERVICE, None)
             if current is None:
                 return self.connect(address, port, name, token)
@@ -60,12 +138,16 @@ class BridgeManager:
         main thread. Errors propagate to the caller of attach.
         """
         deadline = time.monotonic() + timeout
-        attempt = Future()
+        attempt = _PendingAttempt()
 
         def establish():
-            if not attempt.set_running_or_notify_cancel():
+            if not attempt.start():
                 return
             try:
+                # Bind Python's `threading._main_thread` on the host's execution thread
+                # before any Bridge component imports `threading`.
+                import threading  # noqa: F401
+
                 bridge = self.configure(address, port, name, token)
             except BaseException as error:
                 attempt.set_exception(error)
@@ -77,20 +159,13 @@ class BridgeManager:
         except BaseException:
             attempt.cancel()
             raise
-        try:
-            bridge = attempt.result(max(0, deadline - time.monotonic()))
-        except WaitTimeout:
-            if attempt.done():
-                # Propagate a TimeoutError raised by initialization itself, or
-                # consume a result completed at the waiting deadline.
-                bridge = attempt.result()
-            elif attempt.cancel():
-                raise TimeoutError("Bridge initialization timed out and was cancelled before starting") from None
-            else:
-                raise TimeoutError(
-                    "Bridge initialization is still in progress; connection outcome is unknown"
-                ) from None
-        if not bridge.wait_until_connected(max(0, deadline - time.monotonic())):
+        if attempt.wait(max(0.0, deadline - time.monotonic())) or attempt.done():
+            bridge = attempt.outcome()
+        elif attempt.cancel():
+            raise TimeoutError("Bridge initialization timed out and was cancelled before starting") from None
+        else:
+            raise TimeoutError("Bridge initialization is still in progress; connection outcome is unknown") from None
+        if not bridge.wait_until_connected(max(0.0, deadline - time.monotonic())):
             obstacle = bridge.status["connection"].get("obstacle")
             raise RuntimeError(
                 "Bridge registration did not complete" + (": " + obstacle["message"] if obstacle else "")
@@ -103,8 +178,7 @@ class BridgeManager:
         return bridge if bridge is not None and bridge.host == self.host else None
 
     def reconnect(self):
-        lock = sys.__dict__.setdefault(_LOCK, threading.RLock())
-        with lock:
+        with _lifecycle_lock():
             bridge = self.current()
             if bridge is None:
                 raise RuntimeError("No Bridge has been started for this host")
@@ -113,10 +187,15 @@ class BridgeManager:
 
     def disconnect(self):
         """Release this host's Bridge; running code must finish before disposal."""
-        lock = sys.__dict__.setdefault(_LOCK, threading.RLock())
-        with lock:
+        with _lifecycle_lock():
             bridge = self.current()
             if bridge is None:
+                return True
+            return self._disconnect_instance(bridge)
+
+    def _disconnect_instance(self, bridge):
+        with _lifecycle_lock():
+            if getattr(sys, _SERVICE, None) is not bridge:
                 return True
             if not bridge.stop():
                 return False

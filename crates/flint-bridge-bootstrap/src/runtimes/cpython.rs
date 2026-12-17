@@ -1,24 +1,50 @@
 //! Enter Flint's Python attach adapter on the host's CPython runtime.
 
-use crate::os::{export, list_modules, module_with_export};
+use crate::os::{export, find_module_by, list_modules};
 use anyhow::{Context, Result};
 use flint_contracts::attach::CpythonPlan;
 use std::{ffi::CString, mem::transmute, os::raw::c_char, path::Path};
+use windows_sys::Win32::Foundation::HMODULE;
+
+/// Complete CPython C-API subset required to execute bootstrap source in a host process.
+struct CpythonApi {
+    is_initialized: unsafe extern "C" fn() -> i32,
+    gil_ensure: unsafe extern "C" fn() -> i32,
+    gil_release: unsafe extern "C" fn(i32),
+    run_string: unsafe extern "C" fn(*const c_char) -> i32,
+}
+
+impl CpythonApi {
+    unsafe fn try_load(module: HMODULE) -> Option<Self> {
+        Some(Self {
+            is_initialized: transmute::<*const (), unsafe extern "C" fn() -> i32>(
+                export(module, b"Py_IsInitialized\0").ok()?,
+            ),
+            gil_ensure: transmute::<*const (), unsafe extern "C" fn() -> i32>(
+                export(module, b"PyGILState_Ensure\0").ok()?,
+            ),
+            gil_release: transmute::<*const (), unsafe extern "C" fn(i32)>(
+                export(module, b"PyGILState_Release\0").ok()?,
+            ),
+            run_string: transmute::<*const (), unsafe extern "C" fn(*const c_char) -> i32>(
+                export(module, b"PyRun_SimpleString\0").ok()?,
+            ),
+        })
+    }
+}
 
 pub(crate) fn attach(plan: &CpythonPlan, report_path: &Path) -> Result<()> {
     unsafe {
         // Injecting this library just changed the module list, so an immediate
-        // enumeration can miss the interpreter; retry until it is found and
-        // initialized. Match PyRun_SimpleString so Limited API shims such as
-        // python3.dll (which export Py_IsInitialized but not PyRun_SimpleString)
-        // are skipped in favor of the full CPython runtime DLL or executable.
+        // enumeration can miss the interpreter; retry until a loaded module
+        // exposes the full required CPython API and reports initialized. This
+        // skips partial/Limited API shims such as python3.dll.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let python = loop {
-            if let Some(python) = module_with_export(c"PyRun_SimpleString") {
-                let is_initialized: unsafe extern "C" fn() -> i32 = transmute(export(python, b"Py_IsInitialized\0")?);
-                if is_initialized() != 0 {
-                    break python;
-                }
+        let api = loop {
+            if let Some(api) =
+                find_module_by(|module| CpythonApi::try_load(module).filter(|a| (a.is_initialized)() != 0))
+            {
+                break api;
             }
             if std::time::Instant::now() >= deadline {
                 return Err(anyhow::anyhow!(
@@ -28,15 +54,11 @@ pub(crate) fn attach(plan: &CpythonPlan, report_path: &Path) -> Result<()> {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         };
-        let ensure: unsafe extern "C" fn() -> i32 = transmute(export(python, b"PyGILState_Ensure\0")?);
-        let release: unsafe extern "C" fn(i32) = transmute(export(python, b"PyGILState_Release\0")?);
-        let run_string: unsafe extern "C" fn(*const c_char) -> i32 =
-            transmute(export(python, b"PyRun_SimpleString\0")?);
 
         let source = CString::new(source(plan, report_path)?).context("attach source contains a NUL byte")?;
-        let gil = ensure();
-        let code = run_string(source.as_ptr());
-        release(gil);
+        let gil = (api.gil_ensure)();
+        let code = (api.run_string)(source.as_ptr());
+        (api.gil_release)(gil);
         if code != 0 {
             return Err(anyhow::anyhow!("the host CPython runtime rejected the attach source"));
         }
