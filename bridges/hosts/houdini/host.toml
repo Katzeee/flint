@@ -1,0 +1,48 @@
+id = "houdini"
+display_name = "Houdini"
+executables = ["houdini.exe", "houdinifx.exe", "houdinicore.exe", "houdini", "houdinifx", "houdinicore"]
+
+[attach]
+mode = "inject"
+runtime = "cpython"
+python_dir = "python"
+
+[install]
+format = "zip"
+python_library = "flint/scripts/python"
+
+[[install.files]]
+source = "flint.json"
+dest = "flint.json"
+
+[[install.files]]
+source = "MainMenuCommon.xml"
+dest = "flint/MainMenuCommon.xml"
+
+[[install.files]]
+source = "flint_houdini.py"
+dest = "flint/scripts/python/flint_houdini.py"
+
+[[install.files]]
+source = "pythonrc.py"
+dest = "flint/python3.9libs/pythonrc.py"
+
+[[install.files]]
+source = "pythonrc.py"
+dest = "flint/python3.10libs/pythonrc.py"
+
+[[install.files]]
+source = "pythonrc.py"
+dest = "flint/python3.11libs/pythonrc.py"
+
+[[install.files]]
+source = "pythonrc.py"
+dest = "flint/python3.12libs/pythonrc.py"
+
+[[install.files]]
+source = "pythonrc.py"
+dest = "flint/python3.13libs/pythonrc.py"
+
+[[install.files]]
+source = "pythonrc.py"
+dest = "flint/python3.14libs/pythonrc.py"

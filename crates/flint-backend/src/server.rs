@@ -21,12 +21,14 @@ use uuid::Uuid;
 
 mod apps;
 mod bridge;
+mod companion;
 mod control;
 mod executions;
 mod peer;
 mod shell;
 mod state;
 
+use companion::CompanionSupervisor;
 use peer::PeerManager;
 use shell::LocalShell;
 use state::State;
@@ -69,6 +71,7 @@ struct Shared {
     state: Mutex<State>,
     store: Store,
     shell: LocalShell,
+    companions: CompanionSupervisor,
     peers: PeerManager,
     shutdown: CancellationToken,
 }
@@ -200,6 +203,7 @@ impl Backend {
             state: Mutex::new(State::default()),
             store,
             shell,
+            companions: CompanionSupervisor::default(),
             peers,
             shutdown: CancellationToken::new(),
         };
@@ -232,6 +236,7 @@ impl Backend {
                     let expired: Vec<_> = self.handle.0.state.lock().unwrap().sessions.iter()
                         .filter(|(_,s)| s.heartbeat.elapsed() > HEARTBEAT_IDLE_TIMEOUT).map(|(id,_)| id.clone()).collect();
                     for id in expired { disconnect(&self.handle, &id); }
+                    self.handle.0.companions.sweep();
                     self.handle.0.peers.sweep(&self.handle).await;
                 }
                 _ = tasks.join_next(), if !tasks.is_empty() => {}
@@ -242,6 +247,7 @@ impl Backend {
         for id in ids {
             disconnect(&self.handle, &id);
         }
+        self.handle.0.companions.shutdown_all();
         self.handle.0.shell.terminate_all();
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}

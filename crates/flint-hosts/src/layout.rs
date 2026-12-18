@@ -1,6 +1,6 @@
-//! Host layouts and the assembler that writes them from embedded Bridge files.
+//! Host layouts and the assembler that writes them from embedded or external Bridge files.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -8,6 +8,8 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+
+pub(crate) type EmbeddedHost = (&'static str, &'static [(&'static str, &'static [u8])]);
 
 include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
@@ -19,7 +21,7 @@ pub(crate) const CORE: &str = if cfg!(windows) {
     "libflint_bridge_core.so"
 };
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Layout {
     files: BTreeMap<String, Cow<'static, [u8]>>,
 }
@@ -32,41 +34,67 @@ pub(crate) fn join(root: &str, path: &str) -> String {
     }
 }
 
-impl Layout {
-    fn insert(mut self, path: String, bytes: Cow<'static, [u8]>) -> Self {
-        assert!(
-            self.files.insert(path.clone(), bytes).is_none(),
-            "duplicate layout path {path}"
+/// Validates a layout-relative POSIX path so external plugins cannot escape staging or archive roots.
+pub(crate) fn validate_relative_path(path: &str) -> Result<String> {
+    ensure!(!path.is_empty(), "layout path must not be empty");
+    ensure!(
+        !path.contains('\0') && !path.contains('\\'),
+        "layout path {path:?} contains invalid characters"
+    );
+    ensure!(!path.starts_with('/'), "layout path {path:?} must be relative");
+    ensure!(
+        path.as_bytes().get(1).is_none_or(|b| *b != b':'),
+        "layout path {path:?} must not include a drive prefix"
+    );
+    for segment in path.split('/') {
+        ensure!(
+            !segment.is_empty() && segment != "." && segment != "..",
+            "layout path {path:?} contains invalid segment {segment:?}"
         );
-        self
+    }
+    Ok(path.to_owned())
+}
+
+impl Layout {
+    fn insert(mut self, path: String, bytes: Cow<'static, [u8]>) -> Result<Self> {
+        let normalized = validate_relative_path(&path)?;
+        ensure!(
+            self.files.insert(normalized.clone(), bytes).is_none(),
+            "duplicate layout path {normalized}"
+        );
+        Ok(self)
     }
 
-    pub fn file(self, path: &str, bytes: &'static [u8]) -> Self {
+    pub fn file(self, path: &str, bytes: &'static [u8]) -> Result<Self> {
         self.insert(path.to_owned(), Cow::Borrowed(bytes))
     }
 
-    pub fn tree(self, root: &str, files: &[(&str, &'static [u8])]) -> Self {
-        files
-            .iter()
-            .fold(self, |layout, (path, bytes)| layout.file(&join(root, path), bytes))
+    pub fn owned_file(self, path: &str, bytes: Vec<u8>) -> Result<Self> {
+        self.insert(path.to_owned(), Cow::Owned(bytes))
     }
 
-    pub fn merge(self, other: Layout) -> Self {
+    pub fn tree(self, root: &str, files: &[(&str, &'static [u8])]) -> Result<Self> {
+        files
+            .iter()
+            .try_fold(self, |layout, (path, bytes)| layout.file(&join(root, path), bytes))
+    }
+
+    pub fn merge(self, other: Layout) -> Result<Self> {
         other
             .files
             .into_iter()
-            .fold(self, |layout, (path, bytes)| layout.insert(path, bytes))
+            .try_fold(self, |layout, (path, bytes)| layout.insert(path, bytes))
     }
 
     /// Replace `{{version}}` in a text file with Flint's version.
-    pub fn versioned(mut self, path: &str) -> Self {
+    pub fn versioned(mut self, path: &str) -> Result<Self> {
         let bytes = self
             .files
             .get_mut(path)
-            .unwrap_or_else(|| panic!("no layout file {path}"));
-        let text = std::str::from_utf8(bytes).expect("versioned files are UTF-8");
+            .with_context(|| format!("no layout file {path}"))?;
+        let text = std::str::from_utf8(bytes).with_context(|| format!("versioned file {path} is not UTF-8"))?;
         *bytes = Cow::Owned(text.replace("{{version}}", env!("CARGO_PKG_VERSION")).into_bytes());
-        self
+        Ok(self)
     }
 
     pub fn files(&self) -> impl Iterator<Item = (&str, &[u8])> {
@@ -74,7 +102,8 @@ impl Layout {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Format {
     Zip,
     Tgz,

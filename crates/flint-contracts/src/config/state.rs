@@ -34,12 +34,27 @@ impl StateDir {
         Runtime(self.0.join("runtime"))
     }
 
-    pub fn attach_report_path(&self, pid: u32) -> PathBuf {
-        self.runtime().0.join("attach").join(format!("{pid}.report"))
+    pub fn attach_report_path(&self, pid: u32, request_id: &str) -> PathBuf {
+        self.runtime()
+            .0
+            .join("attach")
+            .join(format!("{pid}-{request_id}.report"))
     }
 
     pub fn attach_staging(&self) -> PathBuf {
         self.0.join("cache").join("attach")
+    }
+
+    pub fn host_plugins(&self) -> PathBuf {
+        self.0.join("plugins").join("hosts")
+    }
+
+    pub fn python_runtimes(&self) -> PathBuf {
+        self.0.join("runtimes").join("python")
+    }
+
+    pub fn host_envs(&self) -> PathBuf {
+        self.0.join("hosts")
     }
 }
 

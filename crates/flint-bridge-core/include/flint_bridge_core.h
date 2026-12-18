@@ -85,7 +85,8 @@ void flint_step_succeed(FlintStep *step, uintptr_t result_id);
  * message is diagnostic text; traceback carries the host's stack trace. */
 void flint_step_fail(FlintStep *step, const char *code, const char *message, const char *traceback);
 
-/* Creation options: {"host","runtime_version","settings"}.
+/* Creation options: {"host","runtime_version","settings"} with optional
+ * "target_pid" (defaults to this process) and "expected_instance_id".
  * A host process owns at most one Bridge:
  * create returns null if one already exists.
  * Settings: {"address","name"} with optional "port" (absent uses this machine's

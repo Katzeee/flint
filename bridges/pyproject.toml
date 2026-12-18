@@ -11,12 +11,6 @@ dependencies = []
 
 [tool.setuptools.package-dir]
 flint_bridge = "platforms/python/src/flint_bridge"
-"flint_bridge.maya" = "hosts/maya/python"
-"flint_bridge.max" = "hosts/max/python"
-"flint_bridge.blender" = "hosts/blender/python"
-"flint_bridge.houdini" = "hosts/houdini/python"
-"flint_bridge.unreal" = "hosts/unreal/python"
-"flint_bridge.standalone_python" = "hosts/standalone_python"
 "flint_bridge.connection" = "platforms/python/src/flint_bridge/connection"
 "flint_bridge.execution" = "platforms/python/src/flint_bridge/execution"
 "flint_bridge.ui" = "platforms/python/src/flint_bridge/ui"

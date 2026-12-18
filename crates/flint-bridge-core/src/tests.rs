@@ -474,3 +474,86 @@ fn a_refused_registration_reports_the_backend_reason() {
     );
     drop(core);
 }
+
+#[test]
+fn target_pid_registers_under_target_identity_and_stops_when_target_exits() {
+    let mut child = {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = std::process::Command::new(std::env::var_os("ComSpec").expect("ComSpec"));
+            c.args(["/d", "/c", "set /p FLINT_CORE_TEST_WAIT="]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", "read _"]);
+            c
+        };
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let target_pid = child.id();
+    let target_id = flint_contracts::instance::id_for_process(target_pid).unwrap();
+
+    // Mismatched expected_instance_id must be rejected before starting.
+    let bad_options = serde_json::from_value(json!({
+        "host": "companion-test",
+        "runtime_version": "test",
+        "settings": settings(1, "bad"),
+        "target_pid": target_pid,
+        "expected_instance_id": "wrong-instance-id"
+    }))
+    .unwrap();
+    let bad_scope = TestScope::new();
+    let bad_fake = Fake::new();
+    assert!(matches!(
+        BridgeCore::new_for_test(
+            bad_options,
+            OwnedExecutionBinding::new(bad_fake.execution_binding()),
+            bad_scope.name(),
+        ),
+        Err(crate::core::CreationError::InvalidConfiguration(_))
+    ));
+
+    let mut backend = Backend::start();
+    let options = serde_json::from_value(json!({
+        "host": "companion-test",
+        "runtime_version": "test",
+        "settings": settings(backend.port, "Companion"),
+        "target_pid": target_pid,
+        "expected_instance_id": target_id,
+    }))
+    .unwrap();
+    let fake = Fake::new();
+    *fake.run.lock().unwrap() = Mode::Hold;
+    let scope = TestScope::new();
+    let core = Core {
+        pointer: Box::into_raw(Box::new(
+            BridgeCore::new_for_test(
+                options,
+                OwnedExecutionBinding::new(fake.execution_binding()),
+                scope.name(),
+            )
+            .unwrap(),
+        )),
+        fake,
+        scope: Some(scope),
+    };
+    wait_until(|| {
+        backend.propagate_panic();
+        core.connected()
+    });
+    let registration = backend.registration();
+    assert_eq!(registration.pid, target_pid);
+    assert_eq!(registration.instance_id, target_id);
+    assert!(!unsafe { flint_bridge_stopped(core.pointer) });
+
+    let _ = child.kill();
+    let _ = child.wait();
+    wait_until(|| unsafe { flint_bridge_stopped(core.pointer) });
+    drop(core);
+}

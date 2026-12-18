@@ -1,0 +1,9 @@
+id = "unreal"
+display_name = "Unreal Engine"
+executables = ["unrealeditor.exe", "unrealeditor-win64-debuggame.exe", "ue4editor.exe"]
+excludes_same_host_children = true
+
+[attach]
+mode = "inject"
+runtime = "cpython"
+python_dir = "python"

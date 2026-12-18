@@ -1,0 +1,24 @@
+id = "maya"
+display_name = "Maya"
+executables = ["maya.exe", "maya"]
+
+[attach]
+mode = "inject"
+runtime = "cpython"
+python_dir = "python"
+
+[install]
+format = "zip"
+python_library = "flint/scripts"
+
+[[install.files]]
+source = "flint.mod"
+dest = "flint.mod"
+
+[[install.files]]
+source = "flint_plugin.py"
+dest = "flint/plug-ins/flint_plugin.py"
+
+[[install.files]]
+source = "flint_maya.py"
+dest = "flint/scripts/flint_maya.py"

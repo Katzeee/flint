@@ -1,0 +1,7 @@
+id = "standalone_python"
+display_name = "Python"
+
+[attach]
+mode = "inject"
+runtime = "cpython"
+python_dir = "python"

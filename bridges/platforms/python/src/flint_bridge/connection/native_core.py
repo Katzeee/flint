@@ -126,6 +126,10 @@ class NativeCore:
         return bool(self._bridge_api.flint_bridge_busy(self._handle))
 
     @property
+    def stopped(self):
+        return bool(self._bridge_api.flint_bridge_stopped(self._handle))
+
+    @property
     def instance_id(self):
         return self._string(self._bridge_api.flint_bridge_instance_id(self._handle)) or None
 

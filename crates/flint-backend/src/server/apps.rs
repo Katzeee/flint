@@ -5,7 +5,7 @@ use flint_contracts::{
     instance::id_for_process,
     remote::{LOCAL_NODE_ID, NodeTarget, parse_node_target},
 };
-use flint_hosts::{HostCandidate, HostError, HostKind, WindowPreview};
+use flint_hosts::{Attach, AttachLookupError, HostCandidate, HostError, HostRegistry, WindowPreview};
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Failure> {
     tokio::task::spawn_blocking(work)
@@ -67,7 +67,7 @@ pub(super) fn is_local_registration(registration: &RegisterInstance) -> bool {
 fn discovered_as(candidate: HostCandidate) -> Candidate {
     Candidate {
         executable: candidate.executable,
-        attachable: flint_hosts::attachment(candidate.host).is_ok(),
+        attachable: candidate.attachable,
     }
 }
 
@@ -83,15 +83,19 @@ fn join(
             .position(|(id, _)| *id == app.instance_id)
             .map(|index| discovered.swap_remove(index).1);
         app.local = candidate.is_some() || is_local(&app);
+        if app.host_display_name.is_none() {
+            app.host_display_name = candidate.as_ref().map(|c| c.display_name.clone());
+        }
         app.candidate = candidate.map(discovered_as);
         apps.push(app);
     }
     apps.extend(discovered.into_iter().map(|(instance_id, candidate)| App {
         instance_id,
-        host: candidate.host.to_string(),
+        host: candidate.host.clone(),
         pid: candidate.pid,
         local: true,
         registration: None,
+        host_display_name: Some(candidate.display_name.clone()),
         candidate: Some(discovered_as(candidate)),
         node_id: String::new(),
         node_name: String::new(),
@@ -99,11 +103,14 @@ fn join(
     apps
 }
 
-fn tag_local_node(apps: &mut [App], node_name: &str) {
+fn populate_local_metadata(apps: &mut [App], node_name: &str, registry: &HostRegistry) {
     for app in apps {
         if app.local {
             app.node_id = LOCAL_NODE_ID.to_string();
             app.node_name = node_name.to_string();
+        }
+        if app.host_display_name.is_none() {
+            app.host_display_name = registry.display_name(&app.host).map(str::to_owned);
         }
     }
 }
@@ -116,12 +123,14 @@ pub(super) async fn list_local_node(
     let registered = backend.registered();
     let shell_app = backend.0.shell.app();
     let node_name = backend.0.shell.node_name().to_string();
+    let state_dir = backend.0.state_dir.clone();
     blocking(move || {
-        let mut apps = join(registered, identify(flint_hosts::discover()), is_local);
+        let registry = HostRegistry::load(&state_dir);
+        let mut apps = join(registered, identify(flint_hosts::discover(&registry)), is_local);
         if !include_direct_remote_bridges {
             apps.retain(|app| app.local);
         }
-        tag_local_node(&mut apps, &node_name);
+        populate_local_metadata(&mut apps, &node_name, &registry);
         if let Some(shell) = shell_app {
             apps.insert(0, shell);
         }
@@ -187,7 +196,11 @@ pub(super) async fn info_local(
             });
         }
     }
-    let info = flint_hosts::candidate_info(pid, preview).await.map_err(host_failure)?;
+    let state_dir = backend.0.state_dir.clone();
+    let registry = blocking(move || HostRegistry::load(&state_dir)).await?;
+    let info = flint_hosts::candidate_info(registry.clone(), pid, preview)
+        .await
+        .map_err(host_failure)?;
     let registered = backend.registered();
     let node_name = backend.0.shell.node_name().to_string();
     let app = blocking(move || {
@@ -197,7 +210,7 @@ pub(super) async fn info_local(
             .filter(|app| app.instance_id == instance_id)
             .collect();
         let mut joined = join(registered, vec![(instance_id, info.candidate)], is_local);
-        tag_local_node(&mut joined, &node_name);
+        populate_local_metadata(&mut joined, &node_name, &registry);
         joined.pop()
     })
     .await?
@@ -219,16 +232,20 @@ pub(super) async fn focus(backend: &BackendHandle, request: FocusAppRequest) -> 
     if let NodeTarget::Peer(node_id) = parse_node_target(request.node_id.as_deref()) {
         return peer::initiator::focus_app(backend, node_id, request.pid).await;
     }
-    focus_local(request.pid).await
+    focus_local(backend, request.pid).await
 }
 
-pub(super) async fn focus_local(pid: u32) -> Result<(), Failure> {
-    blocking(move || flint_hosts::focus_application(pid))
-        .await?
-        .map_err(host_failure)
+pub(super) async fn focus_local(backend: &BackendHandle, pid: u32) -> Result<(), Failure> {
+    let state_dir = backend.0.state_dir.clone();
+    blocking(move || {
+        let registry = HostRegistry::load(&state_dir);
+        flint_hosts::focus_application(&registry, pid)
+    })
+    .await?
+    .map_err(host_failure)
 }
 
-/// Injects the Bridge and answers once it has connected with the requested settings.
+/// Attaches a Bridge (via in-process injection or supervised Companion) and answers once connected.
 pub(super) async fn attach(backend: &BackendHandle, request: AttachRequest) -> Result<App, Failure> {
     if let NodeTarget::Peer(node_id) = parse_node_target(request.node_id.as_deref()) {
         return peer::initiator::attach(backend, node_id, request.pid, request.host_kind, request.name).await;
@@ -242,12 +259,17 @@ pub(super) async fn attach_local(
     host_kind: Option<String>,
     name: Option<String>,
 ) -> Result<App, Failure> {
-    let candidate = blocking(move || flint_hosts::candidate(pid)).await?;
-    let host: HostKind = match (host_kind, &candidate) {
-        (Some(kind), _) => kind
-            .parse()
-            .map_err(|_| Failure::with_message(FailureCode::InvalidArguments, format!("unknown host kind {kind}")))?,
-        (None, Some(candidate)) => candidate.host,
+    let state_dir = backend.0.state_dir.clone();
+    let (registry, candidate) = blocking(move || {
+        let registry = HostRegistry::load(&state_dir);
+        let candidate = flint_hosts::candidate(&registry, pid);
+        (registry, candidate)
+    })
+    .await?;
+
+    let host_id = match (host_kind, &candidate) {
+        (Some(kind), _) => kind,
+        (None, Some(candidate)) => candidate.host.clone(),
         (None, None) => {
             return Err(Failure::with_message(
                 FailureCode::InvalidArguments,
@@ -255,12 +277,22 @@ pub(super) async fn attach_local(
             ));
         }
     };
-    let attach =
-        flint_hosts::attachment(host).map_err(|error| Failure::caused_by(FailureCode::InvalidArguments, &error))?;
+    let attach = registry.attachment(&host_id).map_err(|error| match error {
+        AttachLookupError::UnknownHost(_) | AttachLookupError::Unsupported(_) => {
+            Failure::caused_by(FailureCode::InvalidArguments, &error)
+        }
+        AttachLookupError::InvalidPlugin(err) => Failure::caused_by(FailureCode::AttachFailed, err.as_ref()),
+    })?;
+
     let expected_id = blocking(move || id_for_process(pid))
         .await?
         .map_err(|error| Failure::caused_by(FailureCode::AttachFailed, error.as_ref()))?;
-    let name = name.unwrap_or_else(|| host.to_string());
+
+    // Serialize concurrent attaches targeting the same process lifetime.
+    let instance_lock = backend.0.companions.lock_for(&expected_id);
+    let _guard = instance_lock.lock().await;
+
+    let name = name.unwrap_or_else(|| host_id.clone());
     let target = flint_contracts::config::bridge_target(backend.0.bound_bridge);
     let settings = HostSettings {
         address: target.ip().to_string(),
@@ -268,26 +300,53 @@ pub(super) async fn attach_local(
         name,
         token: String::new(),
     };
+    let request_id = Uuid::new_v4().simple().to_string();
     let state = backend.0.state_dir.clone();
-    blocking(move || attach.inject(pid, &state, settings))
-        .await?
-        .map_err(|error| {
-            Failure::caused_by(
-                FailureCode::AttachFailed,
-                error.context("cannot inject the Bridge").as_ref(),
-            )
-        })?;
-    let deadline = tokio::time::Instant::now() + backend.0.timeout;
-    // A Bridge already in the process keeps its registration until the new settings take
-    // effect, so only the injected side's report says whether this attach succeeded.
-    loop {
-        match flint_hosts::attach_outcome(&backend.0.state_dir, pid) {
-            Some(Ok(())) => break,
-            Some(Err(reason)) => return Err(Failure::with_message(FailureCode::AttachFailed, reason)),
-            None if tokio::time::Instant::now() >= deadline => return Err(Failure::new(FailureCode::AttachTimeout)),
-            None => tokio::time::sleep(Duration::from_millis(200)).await,
+
+    match attach {
+        Attach::Inject(inject) => {
+            let report_path = blocking(move || inject.inject(pid, &request_id, &state, settings))
+                .await?
+                .map_err(|error| {
+                    Failure::caused_by(
+                        FailureCode::AttachFailed,
+                        error.context("cannot inject the Bridge").as_ref(),
+                    )
+                })?;
+            let deadline = tokio::time::Instant::now() + backend.0.timeout;
+            // A Bridge already in the process keeps its registration until the new settings take
+            // effect, so only this request's report confirms whether this attach succeeded.
+            let outcome = loop {
+                match flint_hosts::attach_outcome(&report_path) {
+                    Some(result) => break result,
+                    None if tokio::time::Instant::now() >= deadline => {
+                        return Err(Failure::new(FailureCode::AttachTimeout));
+                    }
+                    None => tokio::time::sleep(Duration::from_millis(200)).await,
+                }
+            };
+            let _ = std::fs::remove_file(&report_path);
+            if let Err(reason) = outcome {
+                return Err(Failure::with_message(FailureCode::AttachFailed, reason));
+            }
+        }
+        Attach::Companion(companion) => {
+            backend
+                .0
+                .companions
+                .attach(
+                    companion,
+                    pid,
+                    &expected_id,
+                    &request_id,
+                    &state,
+                    settings,
+                    backend.0.timeout,
+                )
+                .await?;
         }
     }
+
     let app = backend
         .registered()
         .into_iter()
@@ -300,7 +359,7 @@ pub(super) async fn attach_local(
     let node_name = backend.0.shell.node_name().to_string();
     blocking(move || {
         let mut joined = join(vec![app], discovered, is_local);
-        tag_local_node(&mut joined, &node_name);
+        populate_local_metadata(&mut joined, &node_name, &registry);
         joined.remove(0)
     })
     .await

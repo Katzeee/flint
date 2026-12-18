@@ -1,17 +1,21 @@
 mod attach;
-mod bridge;
+pub mod companion;
 mod discovery;
-mod host;
+pub mod job;
 mod layout;
+pub mod net;
 mod platform;
+mod plugin;
+pub mod runtime;
 pub mod shell;
 mod window;
 
-pub use attach::{Unsupported, attach_outcome, attachment};
-pub use bridge::{Attach, ExportTarget, export};
+pub use attach::{InjectAttach, attach_outcome};
+pub use companion::{CompanionAttach, CompanionError, CompanionProcess};
 pub use discovery::{HostCandidate, candidate, discover};
-pub use host::HostKind;
 pub use platform::Platform;
+pub use plugin::{Attach, AttachLookupError, HostPlugin, HostRegistry, SHELL_DISPLAY_NAME, SHELL_HOST_ID};
+pub use runtime::python::{EnvError, PrepareEnvOutcome};
 pub use window::{CandidateInfo, WindowInfo, WindowPreview, allow_focus, candidate_info, focus_application};
 
 #[derive(Debug, thiserror::Error)]

@@ -6,8 +6,8 @@
 A running application process whose own language runtime executes code submitted through Flint, such as Maya, 3ds Max, or a Python process.
 _Avoid_: Host for a network address; use endpoint address.
 
-**Host kind**:
-A built-in host integration recognized by Flint, represented by `HostKind` in `flint-hosts`. An application integration owns its runtime selection and execution behavior; a standalone integration identifies a fixed source language. Recognizing a kind does not imply that Flint can discover or attach it. Bridge registration identifiers remain open strings, so independently loaded Bridges can identify hosts outside this built-in set.
+**Host plugin**:
+A host integration declared by a `host.toml` manifest and its adapter files, loaded by `HostRegistry` in `flint-hosts` from either the embedded built-in set or `<state_dir>/plugins/hosts/`. An application integration owns its process matching, runtime selection, and attach/install declarations; a standalone integration identifies a fixed source language. Recognizing a host does not imply that Flint can discover or attach it on the current platform. Bridge registration identifiers remain open strings, so independently loaded Bridges can identify hosts outside the registry.
 _Avoid_: Language or runtime kind for this integration identity.
 
 **Host identifier**:
@@ -31,7 +31,7 @@ A reduced image of a host candidate's own main window, captured on request. It n
 _Avoid_: Screenshot, thumbnail.
 
 **Bridge**:
-The host-side connector that registers an application with the backend and carries execution requests and results. It runs within the host process.
+The host-side connector that registers an application with the backend and carries execution requests and results. It runs either inside the host process (in-process Bridge) or in a supervised Companion process bound to the target host's PID and instance ID.
 _Avoid_: Host application, instance.
 
 **Host settings**:
@@ -64,8 +64,8 @@ The host-runtime value produced by preparing an execution request and supplied t
 The platform component that creates, reuses, configures, and releases a host's Bridge using the host's execution capabilities. It manages Bridge resources; connection policy belongs to the Bridge core.
 
 **Attach**:
-Starting a Bridge from outside its host process by injecting the Bridge into the running process, rather than the host loading the Bridge itself. Both paths connect the same Bridge to the backend; attach lets flint connect a host without the user running flint's code inside it. Attaching to a process whose Bridge it can reach applies the new settings to that Bridge, and a failure is reported back to the requester. In a host whose scripting domain reloads, such as the Unity Editor, an attached Bridge returns after each reload until it is explicitly disconnected.
-_Avoid_: Inject for the whole operation; injection is only the entry step.
+Starting a Bridge for a running host process from outside, either by injecting the Bridge into the host process (`inject`) or by launching a backend-supervised Companion Bridge process bound to the target host PID (`companion`). Both paths connect a standard Bridge under the host's instance ID; attaching to a target whose Bridge it can reach applies the new settings to that Bridge in place and reports any failure back to the requester. In a host whose scripting domain reloads, such as the Unity Editor, an attached Bridge returns after each reload until it is explicitly disconnected.
+_Avoid_: Inject for the whole operation; injection is only one attach strategy.
 
 **Host layout**:
 A host's declaration of which embedded Bridge files it needs and where each goes, for one use: installing the Bridge by the host's own mechanism, or attaching it. The installed form is a Bridge package in the host's native format, such as a Maya module or a UPM package.

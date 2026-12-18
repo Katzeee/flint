@@ -22,7 +22,7 @@ pub use flint_contracts::protocol::{
     PeerSessionInfo, PeerState, PingResponse, RemoteActivityEntry, StartWorkflowRequest, StartWorkflowResponse,
     Workflow, WorkflowSummary,
 };
-pub use flint_hosts::{ExportTarget, HostKind};
+pub use flint_hosts::PrepareEnvOutcome;
 pub type Result<T> = std::result::Result<T, Failure>;
 
 #[derive(Serialize, specta::Type)]

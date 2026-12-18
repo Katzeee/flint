@@ -610,7 +610,7 @@ async fn handle_incoming_rpc(
         }
         Payload::PeerFocusAppRequest(req) => {
             run_inbound_pid_rpc(&backend, conn_gen, "apps", "focus", req.pid, async {
-                apps::focus_local(req.pid)
+                apps::focus_local(&backend, req.pid)
                     .await
                     .map(|()| Payload::PeerFocusAppResponse(PeerFocusAppResponse {}))
             })

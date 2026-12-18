@@ -1,10 +1,9 @@
 //! Desktop IPC commands and the registry used by both Tauri and binding generation.
 use crate::application::{
     App, Application, ApplicationInfo, BackendStopped, CreateRemoteInviteResponse, ExecuteRequest, ExecuteResponse,
-    Execution, ExecutionView, Failure, GetAppInfoResponse, HostKind, InspectRemoteInviteResponse, ListPeersResponse,
-    NodeInfo, PeerSessionInfo, PingResponse, RemoteActivityEntry, Snapshot, Workflow, WorkflowSummary,
+    Execution, ExecutionView, Failure, GetAppInfoResponse, InspectRemoteInviteResponse, ListPeersResponse, NodeInfo,
+    PeerSessionInfo, PingResponse, RemoteActivityEntry, Snapshot, Workflow, WorkflowSummary,
 };
-use strum::IntoEnumIterator;
 use tauri_plugin_decoration::WebviewWindowExt;
 
 #[derive(serde::Serialize, specta::Type)]
@@ -235,12 +234,6 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             inbound_activity
         ])
         .events(tauri_specta::collect_events![DesktopOpened])
-        .constant(
-            "hostNames",
-            HostKind::iter()
-                .map(|host| (<&'static str>::from(host), host.display_name()))
-                .collect::<std::collections::BTreeMap<_, _>>(),
-        )
         .error_handling(tauri_specta::ErrorHandlingMode::Throw)
         // Workflow counts cross JSON as numbers, matching their Serde representation.
         .dangerously_cast_bigints_to_number()

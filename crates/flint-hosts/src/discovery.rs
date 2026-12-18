@@ -1,5 +1,5 @@
 //! Local host process discovery and process-tree filtering.
-use crate::HostKind;
+use crate::plugin::{HostPlugin, HostRegistry};
 use std::ffi::OsStr;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
@@ -8,9 +8,12 @@ mod tests;
 
 const MAX_ANCESTOR_DEPTH: usize = 16;
 
+#[derive(Clone, Debug)]
 pub struct HostCandidate {
     pub pid: u32,
-    pub host: HostKind,
+    pub host: String,
+    pub display_name: String,
+    pub attachable: bool,
     pub executable: String,
 }
 
@@ -38,15 +41,15 @@ impl ProcessTable for System {
 }
 
 /// Process discovery does not imply that a bridge is connected or injectable.
-pub fn discover() -> Vec<HostCandidate> {
+pub fn discover(registry: &HostRegistry) -> Vec<HostCandidate> {
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    let mut matched: Vec<(u32, HostKind)> = system
+    let mut matched: Vec<(u32, &HostPlugin)> = system
         .processes()
         .keys()
         .filter_map(|pid| {
             let pid = pid.as_u32();
-            Some((pid, classify_host(&system, pid)?))
+            Some((pid, classify_host(registry, &system, pid)?))
         })
         .collect();
     matched.sort_by_key(|(pid, _)| *pid);
@@ -62,21 +65,23 @@ pub fn discover() -> Vec<HostCandidate> {
         .into_iter()
         .map(|(pid, host)| HostCandidate {
             pid,
-            host,
+            host: host.id().to_owned(),
+            display_name: host.display_name().to_owned(),
+            attachable: host.is_attachable(),
             executable: executable_of(&system, pid),
         })
         .collect()
 }
 
-pub fn candidate(pid: u32) -> Option<HostCandidate> {
+pub fn candidate(registry: &HostRegistry, pid: u32) -> Option<HostCandidate> {
     let mut system = System::new();
     let target = Pid::from_u32(pid);
     system.refresh_processes_specifics(ProcessesToUpdate::Some(&[target]), true, ProcessRefreshKind::nothing());
-    let host = HostKind::from_executable(system.process(target)?.name())?;
+    let host = registry.classify_executable(system.process(target)?.name())?;
     if host.excludes_same_host_children() {
         load_ancestors(&mut system, target);
     }
-    let host = classify_host(&system, pid)?;
+    let host = classify_host(registry, &system, pid)?;
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[target]),
         false,
@@ -84,7 +89,9 @@ pub fn candidate(pid: u32) -> Option<HostCandidate> {
     );
     Some(HostCandidate {
         pid,
-        host,
+        host: host.id().to_owned(),
+        display_name: host.display_name().to_owned(),
+        attachable: host.is_attachable(),
         executable: executable_of(&system, pid),
     })
 }
@@ -107,16 +114,21 @@ fn load_ancestors(system: &mut System, target: Pid) {
     }
 }
 
-fn classify_host(table: &impl ProcessTable, pid: u32) -> Option<HostKind> {
+fn classify_host<'a>(registry: &'a HostRegistry, table: &impl ProcessTable, pid: u32) -> Option<&'a HostPlugin> {
     let summary = table.get(pid)?;
-    let host = HostKind::from_executable(summary.name)?;
-    if host.excludes_same_host_children() && has_same_host_ancestor(table, summary, host) {
+    let host = registry.classify_executable(summary.name)?;
+    if host.excludes_same_host_children() && has_same_host_ancestor(registry, table, summary, host.id()) {
         return None;
     }
     Some(host)
 }
 
-fn has_same_host_ancestor<'a>(table: &'a impl ProcessTable, mut current: ProcessSummary<'a>, host: HostKind) -> bool {
+fn has_same_host_ancestor<'a>(
+    registry: &HostRegistry,
+    table: &'a impl ProcessTable,
+    mut current: ProcessSummary<'a>,
+    host_id: &str,
+) -> bool {
     for _ in 0..MAX_ANCESTOR_DEPTH {
         let Some(parent_pid) = current.parent else {
             return false;
@@ -131,7 +143,10 @@ fn has_same_host_ancestor<'a>(table: &'a impl ProcessTable, mut current: Process
         if parent.start_time > current.start_time {
             return false;
         }
-        if HostKind::from_executable(parent.name) == Some(host) {
+        if registry
+            .classify_executable(parent.name)
+            .is_some_and(|p| p.id() == host_id)
+        {
             return true;
         }
         current = parent;

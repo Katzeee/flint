@@ -48,6 +48,8 @@ message App {
   string node_id = 7;
   // Human-readable name of the owning node.
   string node_name = 8;
+  // Human-readable display name of the host integration, resolved on the owning node.
+  optional string host_display_name = 9;
 }
 message ListAppsRequest {
   optional string host = 1;

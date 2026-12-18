@@ -36,6 +36,7 @@ fn owner(host: &str) -> ClaimOwner {
         host: host.into(),
         runtime_version: "3.13".into(),
         bridge_version: "0.1.0".into(),
+        bridge_pid: std::process::id(),
     }
 }
 

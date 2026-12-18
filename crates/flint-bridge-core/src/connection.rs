@@ -111,7 +111,7 @@ async fn register(
         .send(envelope(
             request_id.clone(),
             Payload::RegisterInstance(RegisterInstance {
-                pid: std::process::id(),
+                pid: identity.pid,
                 name: settings_snapshot.settings.name.clone(),
                 host: identity.host.clone(),
                 instance_id: instance_id.into(),

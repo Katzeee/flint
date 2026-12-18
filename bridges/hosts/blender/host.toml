@@ -1,0 +1,16 @@
+id = "blender"
+display_name = "Blender"
+executables = ["blender.exe", "blender"]
+
+[attach]
+mode = "inject"
+runtime = "cpython"
+python_dir = "python"
+
+[install]
+format = "zip"
+python_library = "flint_blender"
+
+[[install.files]]
+source = "addon/__init__.py"
+dest = "flint_blender/__init__.py"

@@ -39,6 +39,7 @@ pub struct BridgeCore {
     shutdown: CancellationToken,
     reconnect_notify: Arc<Notify>,
     settings_tx: watch::Sender<Arc<SettingsSnapshot>>,
+    target_watcher: Mutex<Option<TargetWatcher>>,
     thread: Mutex<Option<thread::JoinHandle<()>>>,
     _claim: FileLock,
 }
@@ -54,7 +55,7 @@ impl BridgeCore {
         execution_binding: OwnedExecutionBinding,
         scope: &str,
     ) -> Result<Self, CreationError> {
-        Self::start(options, execution_binding, |owner| {
+        Self::start(options, execution_binding, |_, owner| {
             claim::acquire_for_test(scope, owner)
         })
     }
@@ -62,16 +63,31 @@ impl BridgeCore {
     fn start(
         options: BridgeOptions,
         execution_binding: OwnedExecutionBinding,
-        acquire: impl FnOnce(&ClaimOwner) -> io::Result<ClaimOutcome>,
+        acquire: impl FnOnce(u32, &ClaimOwner) -> io::Result<ClaimOutcome>,
     ) -> Result<Self, CreationError> {
         let (identity, settings) = options.into_parts().map_err(CreationError::InvalidConfiguration)?;
+        let instance_id = flint_contracts::instance::id_for_process(identity.pid).map_err(CreationError::System)?;
+        if let Some(expected) = &identity.expected_instance_id {
+            if expected != &instance_id {
+                return Err(CreationError::InvalidConfiguration(anyhow::anyhow!(
+                    "target process {} does not match expected instance_id",
+                    identity.pid
+                )));
+            }
+        }
+        let target_watch = if identity.pid != std::process::id() {
+            Some(TargetWatchHandle::open(identity.pid, &instance_id).map_err(CreationError::System)?)
+        } else {
+            None
+        };
         let owner = ClaimOwner {
             host: identity.host.clone(),
             runtime_version: identity.runtime_version.clone(),
             bridge_version: env!("CARGO_PKG_VERSION").into(),
+            bridge_pid: std::process::id(),
         };
         // Acquire before starting the thread so a second Bridge cannot register.
-        let claim = match acquire(&owner)
+        let claim = match acquire(identity.pid, &owner)
             .context("cannot claim the process")
             .map_err(CreationError::System)?
         {
@@ -79,8 +95,6 @@ impl BridgeCore {
             ClaimOutcome::Occupied(owner) => return Err(CreationError::Claimed(owner)),
         };
         let settings = Arc::new(SettingsSnapshot { revision: 0, settings });
-        let instance_id =
-            flint_contracts::instance::id_for_process(std::process::id()).map_err(CreationError::System)?;
         let state = Arc::new(Mutex::new(BridgeState::new(instance_id.clone(), settings.clone())));
         let (settings_tx, settings_rx) = watch::channel(settings);
         let (execution_coordinator, schedule, dispatcher) =
@@ -129,6 +143,20 @@ impl BridgeCore {
                 ));
             }
         };
+        let target_watcher = match target_watch
+            .map(|handle| handle.spawn(state.clone(), shutdown.clone()))
+            .transpose()
+        {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                state.lock().unwrap().stop();
+                shutdown.cancel();
+                let _ = thread.join();
+                execution_coordinator.revoke();
+                let _ = dispatcher.join();
+                return Err(CreationError::System(error));
+            }
+        };
         Ok(Self {
             bridge_state: state,
             execution_coordinator,
@@ -136,6 +164,7 @@ impl BridgeCore {
             shutdown,
             reconnect_notify,
             settings_tx,
+            target_watcher: Mutex::new(target_watcher),
             thread: Mutex::new(Some(thread)),
             _claim: claim,
         })
@@ -181,6 +210,9 @@ impl BridgeCore {
     pub(crate) fn stop(&self) -> bool {
         self.bridge_state.lock().unwrap().stop();
         self.shutdown.cancel();
+        if let Some(watcher) = self.target_watcher.lock().unwrap().take() {
+            watcher.stop();
+        }
         if let Some(thread) = self.thread.lock().unwrap().take() {
             let _ = thread.join();
         }
@@ -201,3 +233,158 @@ impl Drop for BridgeCore {
         self.execution_coordinator.forget_steps();
     }
 }
+
+#[cfg(windows)]
+mod target_watch {
+    use super::*;
+    use std::ptr::null;
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+        System::Threading::{
+            CreateEventW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, SetEvent, WaitForMultipleObjects,
+        },
+    };
+
+    struct OwnedHandle(HANDLE);
+    unsafe impl Send for OwnedHandle {}
+    unsafe impl Sync for OwnedHandle {}
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    pub(super) struct TargetWatchHandle {
+        process: OwnedHandle,
+        cancel_event: Arc<OwnedHandle>,
+    }
+
+    pub(super) struct TargetWatcher {
+        cancel_event: Arc<OwnedHandle>,
+        thread: Option<thread::JoinHandle<()>>,
+    }
+
+    impl TargetWatchHandle {
+        pub(super) fn open(pid: u32, expected_instance_id: &str) -> anyhow::Result<Self> {
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error()).with_context(|| format!("cannot watch target process {pid}"));
+            }
+            let process = OwnedHandle(handle);
+            // Re-verify identity while holding the kernel handle so PID reuse cannot slip between checks.
+            let current_id = flint_contracts::instance::id_for_process(pid)?;
+            anyhow::ensure!(
+                current_id == expected_instance_id,
+                "target process {pid} exited or changed before watch started"
+            );
+            let cancel_event = unsafe { CreateEventW(null(), 1, 0, null()) };
+            if cancel_event.is_null() {
+                return Err(io::Error::last_os_error()).context("cannot create target watcher event");
+            }
+            Ok(Self {
+                process,
+                cancel_event: Arc::new(OwnedHandle(cancel_event)),
+            })
+        }
+
+        pub(super) fn spawn(
+            self,
+            state: Arc<Mutex<BridgeState>>,
+            shutdown: CancellationToken,
+        ) -> anyhow::Result<TargetWatcher> {
+            let cancel_event = self.cancel_event.clone();
+            let thread = thread::Builder::new()
+                .name("flint-bridge-target-watch".into())
+                .spawn(move || {
+                    let handles = [self.process.0, self.cancel_event.0];
+                    let result = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                    if result == WAIT_OBJECT_0 {
+                        state.lock().unwrap().stop();
+                        shutdown.cancel();
+                    }
+                    drop(self);
+                })
+                .context("cannot start target process watcher")?;
+            Ok(TargetWatcher {
+                cancel_event,
+                thread: Some(thread),
+            })
+        }
+    }
+
+    impl TargetWatcher {
+        pub(super) fn stop(mut self) {
+            unsafe { SetEvent(self.cancel_event.0) };
+            if let Some(thread) = self.thread.take() {
+                if thread.thread().id() != thread::current().id() {
+                    let _ = thread.join();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod target_watch {
+    use super::*;
+
+    pub(super) struct TargetWatchHandle {
+        pid: u32,
+        instance_id: String,
+    }
+
+    pub(super) struct TargetWatcher {
+        thread: Option<thread::JoinHandle<()>>,
+    }
+
+    impl TargetWatchHandle {
+        pub(super) fn open(pid: u32, expected_instance_id: &str) -> anyhow::Result<Self> {
+            let current_id = flint_contracts::instance::id_for_process(pid)?;
+            anyhow::ensure!(
+                current_id == expected_instance_id,
+                "target process {pid} exited or changed before watch started"
+            );
+            Ok(Self {
+                pid,
+                instance_id: expected_instance_id.to_owned(),
+            })
+        }
+
+        pub(super) fn spawn(
+            self,
+            state: Arc<Mutex<BridgeState>>,
+            shutdown: CancellationToken,
+        ) -> anyhow::Result<TargetWatcher> {
+            let thread = thread::Builder::new()
+                .name("flint-bridge-target-watch".into())
+                .spawn(move || {
+                    while !shutdown.is_cancelled() {
+                        if flint_contracts::instance::id_for_process(self.pid).ok().as_deref()
+                            != Some(self.instance_id.as_str())
+                        {
+                            state.lock().unwrap().stop();
+                            shutdown.cancel();
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(150));
+                    }
+                })
+                .context("cannot start target process watcher")?;
+            Ok(TargetWatcher { thread: Some(thread) })
+        }
+    }
+
+    impl TargetWatcher {
+        pub(super) fn stop(mut self) {
+            if let Some(thread) = self.thread.take() {
+                if thread.thread().id() != thread::current().id() {
+                    let _ = thread.join();
+                }
+            }
+        }
+    }
+}
+
+use target_watch::{TargetWatchHandle, TargetWatcher};

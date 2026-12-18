@@ -19,10 +19,14 @@ def integration(monkeypatch):
             token,
             register_shutdown=None,
             on_shutdown=None,
+            target_pid=None,
+            expected_instance_id=None,
         ):
             self.capabilities = capabilities
             self.host, self.address, self.port = host, address, port
             self.name, self.token = name, token
+            self.target_pid = target_pid
+            self.expected_instance_id = expected_instance_id
             self.instance_id = "instance-1"
             self.busy = False
             self._on_shutdown = on_shutdown
@@ -89,10 +93,10 @@ def test_attach_timeout_reports_running_initialization_without_discarding_it(mon
     workers = []
     configure = BridgeManager.configure
 
-    def delayed_configure(self, *args):
+    def delayed_configure(self, *args, **kwargs):
         started.set()
         assert release.wait(3)
-        return configure(self, *args)
+        return configure(self, *args, **kwargs)
 
     def dispatch(callback):
         worker = threading.Thread(target=callback)

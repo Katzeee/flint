@@ -1,0 +1,33 @@
+id = "max"
+display_name = "3ds Max"
+executables = ["3dsmax.exe"]
+
+[attach]
+mode = "inject"
+runtime = "cpython"
+python_dir = "python"
+
+[install]
+format = "zip"
+platforms = ["windows"]
+python_library = "Flint.bundle/Contents/Python"
+
+[[install.files]]
+source = "PackageContents.xml"
+dest = "Flint.bundle/PackageContents.xml"
+
+[[install.files]]
+source = "flint_startup.ms"
+dest = "Flint.bundle/Contents/Scripts/flint_startup.ms"
+
+[[install.files]]
+source = "flint_settings.mcr"
+dest = "Flint.bundle/Contents/Scripts/flint_settings.mcr"
+
+[[install.files]]
+source = "flint_startup.py"
+dest = "Flint.bundle/Contents/Python/flint_startup.py"
+
+[[install.files]]
+source = "flint_max.py"
+dest = "Flint.bundle/Contents/Python/flint_max.py"

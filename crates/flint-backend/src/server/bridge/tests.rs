@@ -72,6 +72,7 @@ async fn stable_instances_share_pids_and_replacement_isolates_old_sessions_and_j
             state: Mutex::new(State::default()),
             store: Store::open(directory.path().into()).unwrap(),
             shell: LocalShell::new(directory.path().into()),
+            companions: CompanionSupervisor::default(),
             peers: PeerManager::new().unwrap(),
             shutdown: CancellationToken::new(),
         }));

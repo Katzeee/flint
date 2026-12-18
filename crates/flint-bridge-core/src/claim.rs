@@ -10,6 +10,8 @@ pub(crate) struct ClaimOwner {
     pub(crate) host: String,
     pub(crate) runtime_version: String,
     pub(crate) bridge_version: String,
+    #[serde(default)]
+    pub(crate) bridge_pid: u32,
 }
 
 impl fmt::Display for ClaimOwner {
@@ -18,7 +20,11 @@ impl fmt::Display for ClaimOwner {
             formatter,
             "host={}, runtime_version={}, bridge_version={}",
             self.host, self.runtime_version, self.bridge_version
-        )
+        )?;
+        if self.bridge_pid != 0 {
+            write!(formatter, ", bridge_pid={}", self.bridge_pid)?;
+        }
+        Ok(())
     }
 }
 
@@ -27,8 +33,8 @@ pub(crate) enum ClaimOutcome {
     Occupied(Option<ClaimOwner>),
 }
 
-pub(crate) fn acquire(owner: &ClaimOwner) -> io::Result<ClaimOutcome> {
-    acquire_scope(&std::process::id().to_string(), owner)
+pub(crate) fn acquire(pid: u32, owner: &ClaimOwner) -> io::Result<ClaimOutcome> {
+    acquire_scope(&pid.to_string(), owner)
 }
 
 #[cfg(test)]

@@ -34,9 +34,10 @@ import { appPath, executionPath, navigate, workflowPath, type Route } from "./na
 import { messageOf, useResource } from "./resource.js";
 import { ErrorNotice, Loading, formatDuration } from "./shared.js";
 import { loadWindowPreview } from "./window-preview.js";
-import { hostNames as generatedHostNames } from "./generated/bindings.js";
 
-const hostNames: Readonly<Record<string, string>> = generatedHostNames;
+function hostDisplayName(app: App): string {
+  return app.host_display_name ?? app.host;
+}
 // eslint-disable-next-line cairn/no-raw-visual-values -- Preview tile minimum width is a Flint layout choice.
 const cardColumns = "repeat(auto-fill, minmax(min(100%, 220px), 1fr))";
 
@@ -93,7 +94,7 @@ function ApplicationCard({
   const path = appPath(app.instance_id);
   const preview = useWindowPreview(app, revision);
   const [attaching, setAttaching] = useState(false);
-  const hostName = hostNames[app.host] ?? app.host;
+  const hostName = hostDisplayName(app);
   const title = preview.data?.window?.title || app.registration?.name || hostName;
   const connection = connectionOf(app);
   const isShell = app.host === "shell";
@@ -342,7 +343,7 @@ function ApplicationDetail({
   const related = useResource(connected ? "workflows" : null, readWorkflows, 5000);
   const records = related.data?.filter((item) => app && item.instance_ids.includes(app.instance_id)) ?? [];
   const hostWindow = preview.data?.window;
-  const application = app ? (hostNames[app.host] ?? app.host) : "Application";
+  const application = app ? hostDisplayName(app) : "Application";
   const name = registration?.name || application;
   const executable = app?.candidate?.executable;
   const remoteNodeLabel = nodeId

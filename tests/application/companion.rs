@@ -1,0 +1,319 @@
+use crate::support::*;
+use anyhow::{Context, Result};
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+fn base_python() -> Result<PathBuf> {
+    let output = Command::new(python())
+        .args([
+            "-I",
+            "-c",
+            "import sys; print(getattr(sys, '_base_executable', sys.executable))",
+        ])
+        .output()?;
+    anyhow::ensure!(output.status.success(), "cannot resolve base Python interpreter");
+    Ok(PathBuf::from(String::from_utf8(output.stdout)?.trim()))
+}
+
+/// Build a valid pure-Python wheel (`mock_sdk-0.1.0-py3-none-any.whl`) locally for offline `host prepare`.
+fn build_offline_wheel(py: &Path, wheel_dir: &Path) -> Result<()> {
+    fs::create_dir_all(wheel_dir)?;
+    let wheel_path = wheel_dir.join("mock_sdk-0.1.0-py3-none-any.whl");
+    let script = r#"
+import sys, zipfile
+wheel_path = sys.argv[1]
+init_py = '''
+import json
+import urllib.request
+
+class MockClient:
+    def __init__(self, port, pid, tag):
+        self.port = port
+        self.pid = pid
+        self.tag = tag
+
+    def ping(self):
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/info", timeout=3) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+def probe(ports, expected_pid):
+    for port in ports:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/info", timeout=1.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if data.get("pid") == expected_pid and "tag" in data:
+                    return MockClient(port, expected_pid, data["tag"])
+        except Exception:
+            continue
+    raise RuntimeError(f"no mock service matching pid {expected_pid} on ports {ports}")
+'''
+metadata = "Metadata-Version: 2.1\nName: mock-sdk\nVersion: 0.1.0\n"
+wheel_meta = "Wheel-Version: 1.0\nGenerator: flint-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+record = "mock_sdk/__init__.py,,\nmock_sdk-0.1.0.dist-info/METADATA,,\nmock_sdk-0.1.0.dist-info/WHEEL,,\nmock_sdk-0.1.0.dist-info/RECORD,,\n"
+with zipfile.ZipFile(wheel_path, "w") as zf:
+    zf.writestr("mock_sdk/__init__.py", init_py)
+    zf.writestr("mock_sdk-0.1.0.dist-info/METADATA", metadata)
+    zf.writestr("mock_sdk-0.1.0.dist-info/WHEEL", wheel_meta)
+    zf.writestr("mock_sdk-0.1.0.dist-info/RECORD", record)
+"#;
+    let mut cmd = Command::new(py);
+    cmd.args(["-I", "-c", script]).arg(&wheel_path);
+    checked(&mut cmd, Duration::from_secs(10))?;
+    Ok(())
+}
+
+/// Write an out-of-repo external Companion host plugin into `<state_dir>/plugins/hosts/mock_companion/`.
+fn install_external_plugin(app: &App) -> Result<()> {
+    let dir = app.directory.join("plugins").join("hosts").join("mock_companion");
+    fs::create_dir_all(dir.join("python"))?;
+    fs::write(
+        dir.join("host.toml"),
+        r#"
+id = "mock_companion"
+display_name = "Mock Companion"
+
+[attach]
+mode = "companion"
+runtime = "python"
+python_dir = "python"
+packages = ["mock-sdk==0.1.0"]
+"#,
+    )?;
+    fs::write(
+        dir.join("python").join("__init__.py"),
+        r#"
+from flint_bridge import BridgeManager
+from flint_bridge.execution.capabilities import ExecutionCapabilities
+from flint_bridge.execution.executor import CodeExecutor
+from flint_bridge.execution.scheduling import WorkerThread
+import mock_sdk
+
+
+def create_manager(target_pid, listening_ports):
+    client = mock_sdk.probe(listening_ports, target_pid)
+
+    def create_execution():
+        return ExecutionCapabilities(CodeExecutor(ns={"mock_client": client}), WorkerThread())
+
+    def dispatch(callback):
+        callback()
+
+    return BridgeManager("mock_companion", create_execution, dispatch)
+"#,
+    )?;
+    Ok(())
+}
+
+/// Launch a disposable target process serving `{"pid": own_pid, "tag": tag}` on an ephemeral loopback port,
+/// plus a decoy non-HTTP listening port so port probing must identify the right listener.
+fn start_mock_target(app: &App, py: &Path, tag: &str) -> Result<OwnedProcess> {
+    let ready = app.directory.join(format!("target-{tag}.ready"));
+    let script = r#"
+import http.server, json, os, socket, sys, threading
+tag, ready_path = sys.argv[1], sys.argv[2]
+decoy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+decoy.bind(("127.0.0.1", 0))
+decoy.listen(1)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"pid": os.getpid(), "tag": tag}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+with open(ready_path, "w", encoding="utf-8") as f:
+    f.write(str(srv.server_address[1]))
+try:
+    threading.Event().wait(120)
+finally:
+    decoy.close()
+    srv.shutdown()
+"#;
+    let mut cmd = Command::new(py);
+    cmd.args(["-I", "-c", script, tag])
+        .arg(&ready)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hidden(&mut cmd);
+    let mut proc = OwnedProcess(cmd.spawn()?);
+    wait_until(Duration::from_secs(10), || {
+        anyhow::ensure!(proc.0.try_wait()?.is_none(), "mock target {tag} exited early");
+        Ok(ready.is_file())
+    })?;
+    Ok(proc)
+}
+
+#[test]
+fn external_companion_plugin_prepare_attach_execute_reconfigure_and_cleanup() -> Result<()> {
+    let app = App::new();
+    let py = base_python()?;
+    let wheel_dir = app.directory.join("wheels");
+    build_offline_wheel(&py, &wheel_dir)?;
+    install_external_plugin(&app)?;
+
+    let mut target_a = start_mock_target(&app, &py, "A")?;
+    let mut target_b = start_mock_target(&app, &py, "B")?;
+    let pid_a = target_a.0.id();
+    let pid_b = target_b.0.id();
+
+    let call_with_env = |name: &str, args: &[&str], expected: i32| -> Result<Value> {
+        let mut cmd = app.command(name);
+        cmd.args(args)
+            .env("FLINT_PYTHON", &py)
+            .env("FLINT_WHEEL_DIR", &wheel_dir);
+        let output = run(&mut cmd, Duration::from_secs(60), None)?;
+        anyhow::ensure!(
+            output.status.code() == Some(expected),
+            "{name} {args:?}: expected exit {expected}, got {}\nstdout: {}\nstderr: {}",
+            output.status,
+            output.stdout,
+            output.stderr
+        );
+        serde_json::from_str(&output.stdout).with_context(|| format!("invalid JSON: {}", output.stdout))
+    };
+
+    // Start backend with FLINT_PYTHON inherited so Companion launches use the exact test interpreter.
+    call_with_env("start", &[], 0)?;
+
+    // 1. Attaching before `host prepare` must refuse without downloading anything.
+    let unprepared = call_with_env(
+        "attach",
+        &["--pid", &pid_a.to_string(), "--host-kind", "mock_companion"],
+        1,
+    )?;
+    assert_eq!(unprepared["error"]["code"], "attach_failed");
+    assert!(
+        unprepared["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not prepared"),
+        "expected not-prepared message: {unprepared}"
+    );
+
+    // 2. Explicit `host prepare` installs the offline wheel atomically and is idempotent.
+    let prep1 = call_with_env("host", &["prepare", "mock_companion"], 0)?;
+    assert_eq!(prep1["host"], "mock_companion");
+    assert_eq!(prep1["already_prepared"], false);
+    assert!(prep1["packages_dir"].as_str().is_some());
+
+    let prep2 = call_with_env("host", &["prepare", "mock_companion"], 0)?;
+    assert_eq!(prep2["already_prepared"], true);
+
+    // 3. Attach both targets concurrently/independently; each binds to its own target PID & port.
+    let app_a = call_with_env(
+        "attach",
+        &[
+            "--pid",
+            &pid_a.to_string(),
+            "--host-kind",
+            "mock_companion",
+            "--name",
+            "Alpha",
+        ],
+        0,
+    )?;
+    let app_b = call_with_env(
+        "attach",
+        &[
+            "--pid",
+            &pid_b.to_string(),
+            "--host-kind",
+            "mock_companion",
+            "--name",
+            "Beta",
+        ],
+        0,
+    )?;
+    assert_eq!(app_a["pid"].as_u64(), Some(u64::from(pid_a)));
+    assert_eq!(app_b["pid"].as_u64(), Some(u64::from(pid_b)));
+    assert_eq!(app_a["host"], "mock_companion");
+    assert_eq!(app_a["host_display_name"], "Mock Companion");
+    let id_a = app_a["instance_id"].as_str().unwrap().to_owned();
+    let id_b = app_b["instance_id"].as_str().unwrap().to_owned();
+    assert_ne!(id_a, id_b);
+
+    // 4. Execute Python on both instances: verify target binding, isolation, and REPL persistence.
+    let wf = app.workflow("Companion")?;
+    let run_a1 = app.execute(
+        &id_a,
+        &wf,
+        "import os; state = 41; info = mock_client.ping(); print(info['tag'], info['pid'], os.getpid())",
+        0,
+    )?;
+    let detail_a1 = app.details(&wf, &run_a1, 0)?;
+    assert_eq!(detail_a1["status"], "succeeded", "{detail_a1}");
+    let out_a1 = detail_a1["stdout"].as_str().unwrap().trim();
+    let parts_a: Vec<&str> = out_a1.split_whitespace().collect();
+    assert_eq!(parts_a[0], "A");
+    assert_eq!(parts_a[1], pid_a.to_string());
+    let companion_pid_a: u32 = parts_a[2].parse()?;
+    assert_ne!(companion_pid_a, pid_a, "companion must run out-of-process");
+
+    let run_b = app.execute(
+        &id_b,
+        &wf,
+        "import os; info = mock_client.ping(); print(info['tag'], info['pid'], os.getpid(), 'state' in globals())",
+        0,
+    )?;
+    let detail_b = app.details(&wf, &run_b, 0)?;
+    assert_eq!(detail_b["status"], "succeeded", "{detail_b}");
+    let out_b = detail_b["stdout"].as_str().unwrap().trim();
+    let parts_b: Vec<&str> = out_b.split_whitespace().collect();
+    assert_eq!(parts_b[0], "B");
+    assert_eq!(parts_b[1], pid_b.to_string());
+    assert_eq!(parts_b[3], "False", "instances must have isolated namespaces");
+
+    // 5. Re-attaching with a new name updates registration in place while preserving REPL variables.
+    let renamed = call_with_env(
+        "attach",
+        &[
+            "--pid",
+            &pid_a.to_string(),
+            "--host-kind",
+            "mock_companion",
+            "--name",
+            "AlphaRenamed",
+        ],
+        0,
+    )?;
+    assert_eq!(renamed["instance_id"], id_a);
+    assert_eq!(renamed["registration"]["name"], "AlphaRenamed");
+
+    let run_a2 = app.execute(&id_a, &wf, "import os; print(state + 1, os.getpid())", 0)?;
+    let detail_a2 = app.details(&wf, &run_a2, 0)?;
+    assert_eq!(detail_a2["status"], "succeeded", "{detail_a2}");
+    assert_eq!(
+        detail_a2["stdout"].as_str().unwrap().trim(),
+        format!("42 {companion_pid_a}"),
+        "reconfigure must preserve Python state in the same companion process"
+    );
+
+    // 6. Killing target A causes its companion to exit and disconnect automatically while target B stays online.
+    let _ = target_a.0.kill();
+    let _ = target_a.0.wait();
+    wait_until(Duration::from_secs(10), || {
+        let connected = app.connected("mock_companion")?;
+        Ok(connected.len() == 1 && connected[0]["instance_id"] == id_b)
+    })?;
+
+    // 7. Stopping the backend tears down target B's companion while leaving target B itself alive.
+    app.call("stop", &[], 0)?;
+    assert!(
+        target_b.0.try_wait()?.is_none(),
+        "stopping backend must leave the target host process running"
+    );
+    Ok(())
+}

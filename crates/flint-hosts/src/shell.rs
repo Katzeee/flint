@@ -6,13 +6,14 @@
 //! exclusively created temporary `.ps1` file invoked from an outer wrapper so
 //! `using` and `param(...)` blocks stay at the top of the user's script.
 
+use crate::job::{PlatformJob, ProcessJobHandle};
 use anyhow::{Context, Result};
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 use tokio::sync::mpsc;
@@ -47,26 +48,7 @@ pub struct ShellOutcome {
     pub terminated: bool,
 }
 
-/// Handle allowing the backend to forcibly terminate a running shell's process tree
-/// when a remote assistance session pauses, disconnects, or closes.
-#[derive(Clone)]
-pub struct ShellJobHandle {
-    inner: Arc<Mutex<Option<PlatformJob>>>,
-}
-
-impl ShellJobHandle {
-    pub fn terminate(&self) -> Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        if let Some(job) = guard.take() {
-            job.terminate()?;
-        }
-        Ok(())
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.inner.lock().unwrap().is_some()
-    }
-}
+pub type ShellJobHandle = ProcessJobHandle;
 
 struct TempScriptGuard(PathBuf);
 
@@ -342,11 +324,6 @@ mod windows_impl {
         Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation},
         Security::SECURITY_ATTRIBUTES,
         System::{
-            JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
-                TerminateJobObject,
-            },
             Pipes::CreatePipe,
             Threading::{
                 CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetExitCodeProcess,
@@ -355,77 +332,6 @@ mod windows_impl {
             },
         },
     };
-
-    pub(super) struct PlatformJob {
-        handle: HANDLE,
-        terminated: Arc<AtomicBool>,
-    }
-
-    // Safety: Win32 Job Object handles are kernel handles safe to send/close from any thread.
-    unsafe impl Send for PlatformJob {}
-
-    impl PlatformJob {
-        fn new(terminated: Arc<AtomicBool>) -> Result<Self> {
-            let sa = SECURITY_ATTRIBUTES {
-                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: null_mut(),
-                bInheritHandle: 0,
-            };
-            let handle = unsafe { CreateJobObjectW(&sa, null()) };
-            if handle.is_null() {
-                return Err(std::io::Error::last_os_error()).context("cannot create Windows Job Object");
-            }
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let ok = unsafe {
-                SetInformationJobObject(
-                    handle,
-                    JobObjectExtendedLimitInformation,
-                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                )
-            };
-            if ok == 0 {
-                let err = std::io::Error::last_os_error();
-                unsafe { CloseHandle(handle) };
-                return Err(err).context("cannot configure Windows Job Object");
-            }
-            Ok(Self { handle, terminated })
-        }
-
-        fn assign(&self, process: HANDLE) -> Result<()> {
-            let ok = unsafe { AssignProcessToJobObject(self.handle, process) };
-            if ok == 0 {
-                return Err(std::io::Error::last_os_error()).context("cannot assign shell process to Job Object");
-            }
-            Ok(())
-        }
-
-        pub(super) fn terminate(self) -> Result<()> {
-            self.terminated.store(true, Ordering::SeqCst);
-            let ok = unsafe { TerminateJobObject(self.handle, 1) };
-            let err = if ok == 0 {
-                Some(std::io::Error::last_os_error())
-            } else {
-                None
-            };
-            // Drop closes the last handle, also triggering KILL_ON_JOB_CLOSE.
-            drop(self);
-            if let Some(err) = err {
-                return Err(err).context("cannot terminate Windows Job Object");
-            }
-            Ok(())
-        }
-    }
-
-    impl Drop for PlatformJob {
-        fn drop(&mut self) {
-            if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
-                unsafe { CloseHandle(self.handle) };
-                self.handle = null_mut();
-            }
-        }
-    }
 
     struct OwnedHandle(HANDLE);
     impl Drop for OwnedHandle {
@@ -567,9 +473,7 @@ mod windows_impl {
             return Err(error);
         }
 
-        let job_handle = ShellJobHandle {
-            inner: Arc::new(Mutex::new(Some(job))),
-        };
+        let job_handle = ProcessJobHandle::new(job);
         on_started(job_handle.clone());
 
         let resumed = unsafe { ResumeThread(thread_handle.0) };
@@ -596,7 +500,7 @@ mod windows_impl {
 
         // Release the Job Object if not already explicitly terminated (cleans up any lingering
         // descendants via KILL_ON_JOB_CLOSE).
-        let _ = job_handle.inner.lock().unwrap().take();
+        job_handle.release();
 
         drop(script_guard);
         Ok(ShellOutcome {
@@ -620,21 +524,8 @@ mod windows_impl {
 #[cfg(not(windows))]
 mod posix_impl {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
     use std::time::Instant;
-
-    pub(super) struct PlatformJob {
-        pid: u32,
-        terminated: Arc<AtomicBool>,
-    }
-
-    impl PlatformJob {
-        pub(super) fn terminate(self) -> Result<()> {
-            self.terminated.store(true, Ordering::SeqCst);
-            let _ = Command::new("kill").args(["-9", &self.pid.to_string()]).status();
-            Ok(())
-        }
-    }
 
     pub(super) fn run(
         runtime: &ShellRuntime,
@@ -652,12 +543,7 @@ mod posix_impl {
             .spawn()
             .with_context(|| format!("cannot start shell {}", runtime.executable.display()))?;
         let terminated = Arc::new(AtomicBool::new(false));
-        let job_handle = ShellJobHandle {
-            inner: Arc::new(Mutex::new(Some(PlatformJob {
-                pid: child.id(),
-                terminated: terminated.clone(),
-            }))),
-        };
+        let job_handle = ProcessJobHandle::new(PlatformJob::from_pid(child.id(), terminated.clone()));
         on_started(job_handle.clone());
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
@@ -693,7 +579,7 @@ mod posix_impl {
         while (!out_reader.is_finished() || !err_reader.is_finished()) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let _ = job_handle.inner.lock().unwrap().take();
+        job_handle.release();
         drop(script_guard);
         Ok(ShellOutcome {
             exit_code: status.code().unwrap_or(1),
@@ -701,12 +587,6 @@ mod posix_impl {
         })
     }
 }
-
-#[cfg(windows)]
-use windows_impl::PlatformJob;
-
-#[cfg(not(windows))]
-use posix_impl::PlatformJob;
 
 #[cfg(test)]
 mod tests;

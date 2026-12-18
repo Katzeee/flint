@@ -195,9 +195,7 @@ impl App {
     /// Export `target` with its default file name and return the written path.
     pub fn export(&self, target: &str) -> Result<PathBuf> {
         let output = checked(
-            Command::new(&self.binary)
-                .current_dir(&self.directory)
-                .args(["bridge", "export", target]),
+            self.launch_command().args(["bridge", "export", target]),
             Duration::from_secs(15),
         )?;
         let written: serde_json::Value = serde_json::from_str(&output.stdout)?;

@@ -1,11 +1,10 @@
 use crate::application::{
-    self, Application, ExecuteRequest, ExecutionStatus, ExecutionView, ExportTarget, Failure, FailureCode, HostKind,
-    Result, StartWorkflowRequest,
+    self, Application, ExecuteRequest, ExecutionStatus, ExecutionView, Failure, FailureCode, PrepareEnvOutcome, Result,
+    StartWorkflowRequest,
 };
-use clap::{Args, Parser, Subcommand, builder::TypedValueParser};
+use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use std::{io::Read, path::PathBuf};
-use strum::IntoEnumIterator;
 
 #[derive(Parser)]
 #[command(name = "flint", version, about = "Application execution bridge")]
@@ -53,6 +52,11 @@ enum Command {
         #[command(subcommand)]
         command: BridgeCommand,
     },
+    /// Manage local host plugin environments.
+    Host {
+        #[command(subcommand)]
+        command: HostCommand,
+    },
     /// List available nodes: local workstation and connected remote peers.
     Nodes,
     /// Manage peer-to-peer LAN remote assistance sessions.
@@ -60,7 +64,7 @@ enum Command {
         #[command(subcommand)]
         command: RemoteCommand,
     },
-    /// Inject the Bridge into a running host process and confirm it connects.
+    /// Attach a Bridge to a running host process and confirm it connects.
     Attach(Attach),
 }
 #[derive(Args)]
@@ -69,18 +73,10 @@ struct Attach {
     pid: u32,
     #[arg(long, help = "Target node ID (defaults to local)")]
     node: Option<String>,
-    #[arg(
-        long,
-        value_parser = host_kind_parser(),
-        help = "Override the detected host kind"
-    )]
-    host_kind: Option<HostKind>,
-    #[arg(long, help = "Instance name for the injected Bridge; defaults to the host kind")]
+    #[arg(long, help = "Override the detected host kind")]
+    host_kind: Option<String>,
+    #[arg(long, help = "Instance name for the attached Bridge; defaults to the host kind")]
     name: Option<String>,
-}
-fn host_kind_parser() -> impl TypedValueParser<Value = HostKind> {
-    clap::builder::PossibleValuesParser::new(HostKind::iter().map(<&'static str>::from))
-        .map(|value| value.parse().expect("validated host kind"))
 }
 
 #[derive(Subcommand)]
@@ -174,17 +170,18 @@ struct InviteInput {
 enum BridgeCommand {
     /// Write a host's install package or a platform library.
     Export {
-        #[arg(value_parser = export_target_parser())]
-        target: ExportTarget,
+        target: String,
         #[arg(long, help = "Defaults to flint-<target>.<format> in the current directory")]
         output: Option<PathBuf>,
     },
     /// Print the token a Bridge on another machine enters to register with this backend.
     Token,
 }
-fn export_target_parser() -> impl TypedValueParser<Value = ExportTarget> {
-    clap::builder::PossibleValuesParser::new(Application::export_targets().into_iter().map(ExportTarget::name))
-        .map(|value| value.parse().expect("validated export target"))
+
+#[derive(Subcommand)]
+enum HostCommand {
+    /// Materialize the managed runtime environment for a Companion host plugin.
+    Prepare { host: String },
 }
 
 /// A command that needs the backend is an explicit request to use it.
@@ -290,6 +287,7 @@ enum Output {
     Executed(application::ExecuteResponse),
     Execution(application::Execution),
     Exported(application::ExportResult),
+    HostPrepared(PrepareEnvOutcome),
     Token {
         token: String,
     },
@@ -563,12 +561,15 @@ async fn dispatch(command: Command, execute: Option<ExecuteRequest>, invite_text
         ),
         Command::Bridge {
             command: BridgeCommand::Export { target, output },
-        } => Output::Exported(Application::export_bridge(target, output).await?),
+        } => Output::Exported(Application::load()?.export_bridge(target, output).await?),
         Command::Bridge {
             command: BridgeCommand::Token,
         } => Output::Token {
             token: running_application().await?.bridge_token().await?,
         },
+        Command::Host {
+            command: HostCommand::Prepare { host },
+        } => Output::HostPrepared(Application::load()?.prepare_host(host).await?),
         Command::Serve | Command::Gui => unreachable!("handled before dispatch"),
     })
 }

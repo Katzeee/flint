@@ -4,7 +4,9 @@ use std::io::Read;
 fn layout() -> Layout {
     Layout::default()
         .file("b/source.txt", b"source")
+        .unwrap()
         .file("a/core", b"core")
+        .unwrap()
 }
 
 fn zip_entries(path: &Path) -> Vec<(String, Vec<u8>)> {
@@ -57,7 +59,21 @@ fn staging_reuses_the_directory_for_identical_content() {
     let staged = stage(root.path(), &layout()).unwrap();
     assert_eq!(std::fs::read(staged.join("a/core")).unwrap(), b"core");
     assert_eq!(stage(root.path(), &layout()).unwrap(), staged);
-    let changed = layout().file("c/extra.txt", b"extra");
+    let changed = layout().file("c/extra.txt", b"extra").unwrap();
     assert_ne!(stage(root.path(), &changed).unwrap(), staged);
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn rejects_duplicate_and_escaping_layout_paths() {
+    assert!(Layout::default().file("../escape.txt", b"x").is_err());
+    assert!(Layout::default().file("/abs.txt", b"x").is_err());
+    assert!(Layout::default().file("a\\b.txt", b"x").is_err());
+    assert!(
+        Layout::default()
+            .file("a/one.txt", b"1")
+            .unwrap()
+            .file("a/one.txt", b"2")
+            .is_err()
+    );
 }

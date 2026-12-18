@@ -34,9 +34,6 @@ export const events = {
 	desktopOpened: makeEvent<DesktopOpened>("desktop-opened"),
 };
 
-/* Constants */
-export const hostNames = {"blender":"Blender","houdini":"Houdini","max":"3ds Max","maya":"Maya","shell":"Shell","standalone_csharp":"C#","standalone_python":"Python","unity":"Unity","unreal":"Unreal Engine"} as const;
-
 /* Types */
 /**  A host application as listed: its registration, its discovered process, or both, joined by instance ID. */
 export type App = {
@@ -57,6 +54,8 @@ export type App = {
 	node_id?: string,
 	/**  Human-readable name of the owning node. */
 	node_name?: string,
+	/**  Human-readable display name of the host integration, resolved on the owning node. */
+	host_display_name: string | null,
 };
 
 export type ApplicationInfo = {

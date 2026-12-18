@@ -1,0 +1,27 @@
+id = "unity"
+display_name = "Unity"
+executables = ["unity.exe"]
+excludes_same_host_children = true
+
+[attach]
+mode = "inject"
+runtime = "mono"
+platforms = ["windows-x86_64"]
+assembly = "Flint.Unity.dll"
+entry = "Flint.Unity.EditorAttach"
+domain = "Unity Child Domain"
+reload_assemblies = ["UnityEditor.CoreModule"]
+
+[install]
+format = "tgz"
+platforms = ["windows-x86_64"]
+native_core_dir = "package/Editor/Plugins"
+versioned = ["package/package.json"]
+
+[[install.trees]]
+source = "upm"
+dest = "package"
+
+[[install.files]]
+source = "Flint.Unity.dll"
+dest = "package/Editor/Flint.Unity.dll"

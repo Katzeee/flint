@@ -8,7 +8,7 @@ use flint_contracts::{
     remote::LOCAL_NODE_ID,
 };
 use flint_hosts::{
-    HostKind,
+    SHELL_DISPLAY_NAME, SHELL_HOST_ID,
     shell::{ShellJobHandle, ShellOutput, ShellRuntime, resolve_shell, run_shell_script},
 };
 use std::{
@@ -85,7 +85,7 @@ impl LocalShell {
         let runtime = self.runtime.as_ref()?;
         Some(App {
             instance_id: self.instance_id.clone(),
-            host: HostKind::Shell.to_string(),
+            host: SHELL_HOST_ID.to_string(),
             pid: self.pid,
             local: true,
             registration: Some(Registration {
@@ -97,6 +97,7 @@ impl LocalShell {
             candidate: None,
             node_id: LOCAL_NODE_ID.to_string(),
             node_name: self.node_name.clone(),
+            host_display_name: Some(SHELL_DISPLAY_NAME.to_string()),
         })
     }
 

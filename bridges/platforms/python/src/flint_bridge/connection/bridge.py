@@ -23,6 +23,8 @@ class Bridge:
         token="",
         register_shutdown=None,
         on_shutdown=None,
+        target_pid=None,
+        expected_instance_id=None,
     ):
         self.host = host
         self._scheduler = capabilities.scheduler
@@ -30,17 +32,19 @@ class Bridge:
         self._on_shutdown = on_shutdown
         self._in_shutdown = False
         self._unregister_shutdown = None
+        config = {
+            "host": host,
+            "settings": _settings_payload(address, port, name, token),
+            "runtime_version": platform.python_implementation() + " " + platform.python_version(),
+        }
+        if target_pid is not None:
+            config["target_pid"] = int(target_pid)
+        if expected_instance_id is not None:
+            config["expected_instance_id"] = str(expected_instance_id)
         try:
             if register_shutdown is not None:
                 self._unregister_shutdown = register_shutdown(self._handle_shutdown)
-            self._core = NativeCore(
-                {
-                    "host": host,
-                    "settings": _settings_payload(address, port, name, token),
-                    "runtime_version": platform.python_implementation() + " " + platform.python_version(),
-                },
-                capabilities,
-            )
+            self._core = NativeCore(config, capabilities)
         except BaseException:
             self._release_shutdown()
             self._scheduler.close()
@@ -88,6 +92,10 @@ class Bridge:
     @property
     def busy(self):
         return self._core.busy
+
+    @property
+    def stopped(self):
+        return self._core.stopped
 
     @property
     def status(self):

@@ -33,7 +33,7 @@ fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
 }
 
 pub(super) fn inject(pid: u32, state: &StateDir, request: &BootstrapRequest) -> Result<()> {
-    let bootstrap = Layout::default().file("flint-bootstrap.dll", BOOTSTRAP);
+    let bootstrap = Layout::default().file("flint-bootstrap.dll", BOOTSTRAP)?;
     let bootstrap = stage(&state.attach_staging(), &bootstrap)?.join("flint-bootstrap.dll");
     unsafe { inject_windows(pid, &bootstrap, request) }
 }

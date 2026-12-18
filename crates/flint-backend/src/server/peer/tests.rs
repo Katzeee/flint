@@ -34,6 +34,7 @@ impl TestBackend {
             state: Mutex::new(State::default()),
             store,
             shell,
+            companions: CompanionSupervisor::default(),
             peers,
             shutdown: CancellationToken::new(),
         });

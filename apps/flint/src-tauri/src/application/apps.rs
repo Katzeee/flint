@@ -1,10 +1,10 @@
 //! Host applications on the backend's machine.
-use super::{Application, Result};
+use super::{Application, Failure, FailureCode, PrepareEnvOutcome, Result};
 use flint_contracts::{
     protocol::{envelope::Payload, *},
     remote::{NodeTarget, parse_node_target},
 };
-use flint_hosts::HostKind;
+use flint_hosts::HostRegistry;
 
 impl Application {
     pub async fn apps(&self, host: Option<String>, node_id: Option<String>) -> Result<Vec<App>> {
@@ -48,14 +48,14 @@ impl Application {
     pub async fn attach(
         &self,
         pid: u32,
-        host_kind: Option<HostKind>,
+        host_kind: Option<String>,
         name: Option<String>,
         node_id: Option<String>,
     ) -> Result<App> {
         self.query(
             Payload::AttachRequest(AttachRequest {
                 pid,
-                host_kind: host_kind.map(|host| host.to_string()),
+                host_kind,
                 name,
                 node_id,
             }),
@@ -65,5 +65,20 @@ impl Application {
             },
         )
         .await
+    }
+
+    pub async fn prepare_host(&self, host_id: String) -> Result<PrepareEnvOutcome> {
+        let state = self.config.state.clone();
+        tokio::task::spawn_blocking(move || {
+            let registry = HostRegistry::load(&state);
+            let plugin = registry.get(&host_id).ok_or_else(|| {
+                Failure::with_message(FailureCode::InvalidArguments, format!("unknown host {host_id:?}"))
+            })?;
+            plugin
+                .prepare_env(&state)
+                .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, error.as_ref()))
+        })
+        .await
+        .map_err(|error| Failure::caused_by(FailureCode::InternalError, &error))?
     }
 }

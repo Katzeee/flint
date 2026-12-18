@@ -32,12 +32,13 @@ fn fixture(pid: u32, parent: Option<u32>, start_time: u64, name: &str) -> Fixtur
     }
 }
 
-fn discover_fixtures(fixtures: Vec<Fixture>) -> Vec<(u32, HostKind)> {
+fn discover_fixtures(fixtures: Vec<Fixture>) -> Vec<(u32, String)> {
+    let registry = HostRegistry::builtin();
     let table = MockProcesses(fixtures.into_iter().map(|item| (item.pid, item)).collect());
     let mut found: Vec<_> = table
         .0
         .keys()
-        .filter_map(|&pid| Some((pid, classify_host(&table, pid)?)))
+        .filter_map(|&pid| Some((pid, classify_host(&registry, &table, pid)?.id().to_owned())))
         .collect();
     found.sort_by_key(|(pid, _)| *pid);
     found
@@ -45,39 +46,24 @@ fn discover_fixtures(fixtures: Vec<Fixture>) -> Vec<(u32, HostKind)> {
 
 #[test]
 fn executable_names_map_to_expected_hosts() {
-    assert_eq!(
-        HostKind::from_executable(OsStr::new("Unity.exe")),
-        Some(HostKind::Unity)
-    );
-    assert_eq!(
-        HostKind::from_executable(OsStr::new("unity.exe")),
-        Some(HostKind::Unity)
-    );
-    assert_eq!(HostKind::from_executable(OsStr::new("maya.exe")), Some(HostKind::Maya));
-    assert_eq!(
-        HostKind::from_executable(OsStr::new("blender.exe")),
-        Some(HostKind::Blender)
-    );
-    assert_eq!(HostKind::from_executable(OsStr::new("3dsmax.exe")), Some(HostKind::Max));
-    assert_eq!(
-        HostKind::from_executable(OsStr::new("houdinifx.exe")),
-        Some(HostKind::Houdini)
-    );
-    assert_eq!(
-        HostKind::from_executable(OsStr::new("UnrealEditor.exe")),
-        Some(HostKind::Unreal)
-    );
-    assert_eq!(
-        HostKind::from_executable(OsStr::new("UnrealEditor-Win64-DebugGame.exe")),
-        Some(HostKind::Unreal)
-    );
-    assert_eq!(
-        HostKind::from_executable(OsStr::new("UE4Editor.exe")),
-        Some(HostKind::Unreal)
-    );
-    assert_eq!(HostKind::from_executable(OsStr::new("UnrealEditor-Cmd.exe")), None);
-    assert_eq!(HostKind::from_executable(OsStr::new("UnityCrashHandler64.exe")), None);
-    assert_eq!(HostKind::from_executable(OsStr::new("helper.exe")), None);
+    let registry = HostRegistry::builtin();
+    let host_id = |name: &str| {
+        registry
+            .classify_executable(OsStr::new(name))
+            .map(|h| h.id().to_owned())
+    };
+    assert_eq!(host_id("Unity.exe").as_deref(), Some("unity"));
+    assert_eq!(host_id("unity.exe").as_deref(), Some("unity"));
+    assert_eq!(host_id("maya.exe").as_deref(), Some("maya"));
+    assert_eq!(host_id("blender.exe").as_deref(), Some("blender"));
+    assert_eq!(host_id("3dsmax.exe").as_deref(), Some("max"));
+    assert_eq!(host_id("houdinifx.exe").as_deref(), Some("houdini"));
+    assert_eq!(host_id("UnrealEditor.exe").as_deref(), Some("unreal"));
+    assert_eq!(host_id("UnrealEditor-Win64-DebugGame.exe").as_deref(), Some("unreal"));
+    assert_eq!(host_id("UE4Editor.exe").as_deref(), Some("unreal"));
+    assert_eq!(host_id("UnrealEditor-Cmd.exe"), None);
+    assert_eq!(host_id("UnityCrashHandler64.exe"), None);
+    assert_eq!(host_id("helper.exe"), None);
 }
 
 #[test]
@@ -90,7 +76,7 @@ fn unreal_child_subprocesses_are_excluded_by_process_tree() {
     ];
     assert_eq!(
         discover_fixtures(fixtures),
-        vec![(200, HostKind::Unreal), (300, HostKind::Unreal)]
+        vec![(200, "unreal".into()), (300, "unreal".into())]
     );
 }
 
@@ -99,30 +85,26 @@ fn unity_child_subprocesses_are_excluded_by_process_tree() {
     let fixtures = vec![
         fixture(100, None, 10, "Unity Hub.exe"),
         fixture(200, Some(100), 20, "Unity.exe"),
-        // Direct child Unity.exe (e.g. AssetImportWorker or any internal worker) is excluded.
         fixture(201, Some(200), 21, "Unity.exe"),
-        // Grandchild Unity.exe via an intermediate helper is also excluded.
         fixture(202, Some(200), 22, "cmd.exe"),
         fixture(203, Some(202), 23, "Unity.exe"),
-        // A second independent Editor under Unity Hub stays discoverable.
         fixture(300, Some(100), 25, "Unity.exe"),
     ];
     assert_eq!(
         discover_fixtures(fixtures),
-        vec![(200, HostKind::Unity), (300, HostKind::Unity)]
+        vec![(200, "unity".into()), (300, "unity".into())]
     );
 }
 
 #[test]
 fn pid_reuse_by_a_newer_unity_process_does_not_hide_an_older_editor() {
     let fixtures = vec![
-        // Older Editor whose original parent PID 500 exited and was later reused by another Unity.exe.
         fixture(600, Some(500), 100, "Unity.exe"),
         fixture(500, None, 200, "Unity.exe"),
     ];
     assert_eq!(
         discover_fixtures(fixtures),
-        vec![(500, HostKind::Unity), (600, HostKind::Unity)]
+        vec![(500, "unity".into()), (600, "unity".into())]
     );
 }
 

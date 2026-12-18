@@ -93,7 +93,15 @@ class BridgeManager:
     dispatch_initialization: Callable[[Callable[[], None]], None]
     register_shutdown: Optional[Callable[[Callable[[], None]], Callable[[], None]]] = None
 
-    def connect(self, address="127.0.0.1", port=None, name=None, token=""):
+    def connect(
+        self,
+        address="127.0.0.1",
+        port=None,
+        name=None,
+        token="",
+        target_pid=None,
+        expected_instance_id=None,
+    ):
         """Reuse a matching Bridge or bind this host's execution capabilities.
 
         None selects this machine's Bridge port; an empty token presents this
@@ -116,22 +124,48 @@ class BridgeManager:
                 token,
                 register_shutdown=self.register_shutdown,
                 on_shutdown=self._disconnect_instance,
+                target_pid=target_pid,
+                expected_instance_id=expected_instance_id,
             )
             setattr(sys, _SERVICE, bridge)
             return bridge
 
-    def configure(self, address="127.0.0.1", port=None, name=None, token=""):
+    def configure(
+        self,
+        address="127.0.0.1",
+        port=None,
+        name=None,
+        token="",
+        target_pid=None,
+        expected_instance_id=None,
+    ):
         """Apply settings without replacing the existing execution adapter."""
         with _lifecycle_lock():
             current = getattr(sys, _SERVICE, None)
             if current is None:
-                return self.connect(address, port, name, token)
+                return self.connect(
+                    address,
+                    port,
+                    name,
+                    token,
+                    target_pid=target_pid,
+                    expected_instance_id=expected_instance_id,
+                )
             if current.host != self.host:
                 raise RuntimeError("Disconnect the existing host Bridge before changing host type")
             current.apply_settings(address, port, current.name if name is None else name, token)
             return current
 
-    def attach(self, address="127.0.0.1", port=None, name=None, token="", timeout=20):
+    def attach(
+        self,
+        address="127.0.0.1",
+        port=None,
+        name=None,
+        token="",
+        timeout=20,
+        target_pid=None,
+        expected_instance_id=None,
+    ):
         """Schedule connection on the host thread and wait for registration.
 
         Call from a worker thread when the host scheduler queues work onto its
@@ -148,7 +182,14 @@ class BridgeManager:
                 # before any Bridge component imports `threading`.
                 import threading  # noqa: F401
 
-                bridge = self.configure(address, port, name, token)
+                bridge = self.configure(
+                    address,
+                    port,
+                    name,
+                    token,
+                    target_pid=target_pid,
+                    expected_instance_id=expected_instance_id,
+                )
             except BaseException as error:
                 attempt.set_exception(error)
             else:

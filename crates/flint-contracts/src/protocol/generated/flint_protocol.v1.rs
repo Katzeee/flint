@@ -188,6 +188,9 @@ pub struct App {
     #[prost(string, tag = "8")]
     #[serde(default)]
     pub node_name: ::prost::alloc::string::String,
+    /// Human-readable display name of the host integration, resolved on the owning node.
+    #[prost(string, optional, tag = "9")]
+    pub host_display_name: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]

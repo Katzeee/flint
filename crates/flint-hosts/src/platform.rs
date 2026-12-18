@@ -3,13 +3,16 @@
 pub(crate) mod dotnet;
 pub(crate) mod python;
 
-use crate::{bridge::Install, layout::Layout};
+use crate::{
+    layout::{Format, Layout},
+    plugin::Install,
+};
+use anyhow::Result;
 use flint_contracts::{attach::RuntimePlan, host_settings::HostSettings};
 use std::path::Path;
 use strum::{EnumDiscriminants, EnumIter, EnumString, IntoStaticStr};
 
-/// How a host enters its platform on attach. Declares [`Platform`], so every
-/// platform has an attach entry.
+/// How a host enters its platform on in-process attach.
 #[derive(EnumDiscriminants)]
 #[strum_discriminants(
     name(Platform),
@@ -28,8 +31,8 @@ impl Platform {
         self.into()
     }
 
-    /// The platform library under `root`, with the native core it loads.
-    pub(crate) fn library(self, root: &str) -> Layout {
+    /// The core platform library under `root`, with the native core it loads.
+    pub(crate) fn library(self, root: &str) -> Result<Layout> {
         match self {
             Self::Python => python::library(root),
             Self::Dotnet => dotnet::library(root),
@@ -37,10 +40,22 @@ impl Platform {
     }
 
     /// The platform library on its own, for processes that host it directly.
-    pub(crate) fn install(self) -> Option<Install> {
+    pub(crate) fn install(self) -> Result<Option<Install>> {
         match self {
-            Self::Python => Some(Install::zip(self.library(""))),
-            Self::Dotnet => cfg!(windows).then(|| Install::zip(self.library(""))),
+            Self::Python => Ok(Some(Install {
+                format: Format::Zip,
+                layout: self.library("")?,
+            })),
+            Self::Dotnet => {
+                if cfg!(windows) {
+                    Ok(Some(Install {
+                        format: Format::Zip,
+                        layout: self.library("")?,
+                    }))
+                } else {
+                    Ok(None)
+                }
+            }
         }
     }
 }

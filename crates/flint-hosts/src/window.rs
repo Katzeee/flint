@@ -29,10 +29,14 @@ pub enum WindowPreview {
 static CAPTURE_SLOTS: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
 
-pub async fn candidate_info(pid: u32, include_preview: bool) -> Result<CandidateInfo, HostError> {
+pub async fn candidate_info(
+    registry: crate::HostRegistry,
+    pid: u32,
+    include_preview: bool,
+) -> Result<CandidateInfo, HostError> {
     let mut info = tokio::task::spawn_blocking(move || {
         Ok::<_, HostError>(CandidateInfo {
-            candidate: local_candidate(pid)?,
+            candidate: local_candidate(&registry, pid)?,
             window: window_info(pid),
             preview: None,
         })
@@ -62,8 +66,8 @@ async fn capture_preview(pid: u32) -> Result<Vec<u8>> {
         .map_err(|_| anyhow::anyhow!("window preview timed out"))??
 }
 
-pub fn focus_application(pid: u32) -> Result<(), HostError> {
-    Ok(focus(local_candidate(pid)?.pid)?)
+pub fn focus_application(registry: &crate::HostRegistry, pid: u32) -> Result<(), HostError> {
+    Ok(focus(local_candidate(registry, pid)?.pid)?)
 }
 
 /// Lets process `pid` take focus while this process holds the foreground.
@@ -76,8 +80,8 @@ pub fn allow_focus(pid: u32) {
     let _ = pid;
 }
 
-fn local_candidate(pid: u32) -> Result<crate::HostCandidate, HostError> {
-    crate::candidate(pid).ok_or(HostError::NotAHost(pid))
+fn local_candidate(registry: &crate::HostRegistry, pid: u32) -> Result<crate::HostCandidate, HostError> {
+    crate::candidate(registry, pid).ok_or(HostError::NotAHost(pid))
 }
 
 #[cfg(not(windows))]
