@@ -2,7 +2,24 @@
 //! connection settings, backend restarts, and managed domains.
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+/// A local host process identity (`pid` bound to its OS process lifetime `instance_id`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetProcess {
+    pub pid: u32,
+    pub instance_id: String,
+}
+
+impl TargetProcess {
+    pub fn resolve(pid: u32) -> Result<Self> {
+        Ok(Self {
+            pid,
+            instance_id: id_for_process(pid)?,
+        })
+    }
+}
 
 /// Return a local process's instance ID, stable for that process's lifetime.
 pub fn id_for_process(pid: u32) -> Result<String> {

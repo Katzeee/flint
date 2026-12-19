@@ -10,8 +10,12 @@ mod control;
 mod remote;
 mod workflows;
 
+use flint_hosts::HostRegistry;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 pub use bridge::ExportResult;
 pub use control::{BackendStopped, Snapshot};
@@ -33,6 +37,7 @@ pub struct ApplicationInfo {
 
 pub struct Application {
     config: Config,
+    hosts: OnceLock<Arc<HostRegistry>>,
 }
 
 impl Application {
@@ -40,7 +45,14 @@ impl Application {
     pub fn load() -> Result<Self> {
         Ok(Self {
             config: Config::load().map_err(|error| Failure::caused_by(FailureCode::CommandFailed, error.as_ref()))?,
+            hosts: OnceLock::new(),
         })
+    }
+
+    pub(crate) fn hosts(&self) -> Arc<HostRegistry> {
+        self.hosts
+            .get_or_init(|| Arc::new(HostRegistry::load(&self.config.state)))
+            .clone()
     }
 
     pub fn info(&self) -> ApplicationInfo {

@@ -3,10 +3,7 @@
 pub(crate) mod dotnet;
 pub(crate) mod python;
 
-use crate::{
-    layout::{Format, Layout},
-    plugin::Install,
-};
+use crate::layout::Layout;
 use anyhow::Result;
 use flint_contracts::{attach::RuntimePlan, host_settings::HostSettings};
 use std::path::Path;
@@ -36,26 +33,6 @@ impl Platform {
         match self {
             Self::Python => python::library(root),
             Self::Dotnet => dotnet::library(root),
-        }
-    }
-
-    /// The platform library on its own, for processes that host it directly.
-    pub(crate) fn install(self) -> Result<Option<Install>> {
-        match self {
-            Self::Python => Ok(Some(Install {
-                format: Format::Zip,
-                layout: self.library("")?,
-            })),
-            Self::Dotnet => {
-                if cfg!(windows) {
-                    Ok(Some(Install {
-                        format: Format::Zip,
-                        layout: self.library("")?,
-                    }))
-                } else {
-                    Ok(None)
-                }
-            }
         }
     }
 }

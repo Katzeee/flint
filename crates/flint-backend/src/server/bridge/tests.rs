@@ -69,6 +69,7 @@ async fn stable_instances_share_pids_and_replacement_isolates_old_sessions_and_j
             bound_bridge: (Ipv4Addr::LOCALHOST, 0).into(),
             timeout: Duration::from_secs(5),
             state_dir: StateDir::new(directory.path().into()),
+            hosts: Arc::new(flint_hosts::HostRegistry::builtin()),
             state: Mutex::new(State::default()),
             store: Store::open(directory.path().into()).unwrap(),
             shell: LocalShell::new(directory.path().into()),

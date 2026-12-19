@@ -59,6 +59,11 @@ FlintBridgeCore *flint_bridge_create(const char *config_json,
 bool flint_bridge_connected(const FlintBridgeCore *core);
 bool flint_bridge_busy(const FlintBridgeCore *core);
 bool flint_bridge_stopped(const FlintBridgeCore *core);
+/* Registers (or clears when callback is null) a one-shot callback invoked if
+ * the core stops asynchronously (for example, when its watched target exits).
+ * Returns false if the core is already stopped. */
+bool flint_bridge_set_stop_callback(const FlintBridgeCore *core, uintptr_t context,
+                                    void (*callback)(uintptr_t context));
 char *flint_bridge_instance_id(const FlintBridgeCore *core);
 bool flint_bridge_reconnect(const FlintBridgeCore *core);
 char *flint_bridge_status_json(const FlintBridgeCore *core);
@@ -86,7 +91,7 @@ void flint_step_succeed(FlintStep *step, uintptr_t result_id);
 void flint_step_fail(FlintStep *step, const char *code, const char *message, const char *traceback);
 
 /* Creation options: {"host","runtime_version","settings"} with optional
- * "target_pid" (defaults to this process) and "expected_instance_id".
+ * "target": {"pid","instance_id"} (defaults to this process).
  * A host process owns at most one Bridge:
  * create returns null if one already exists.
  * Settings: {"address","name"} with optional "port" (absent uses this machine's

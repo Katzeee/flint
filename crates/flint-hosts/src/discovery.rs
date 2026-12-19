@@ -12,7 +12,6 @@ const MAX_ANCESTOR_DEPTH: usize = 16;
 pub struct HostCandidate {
     pub pid: u32,
     pub host: String,
-    pub display_name: String,
     pub attachable: bool,
     pub executable: String,
 }
@@ -66,7 +65,6 @@ pub fn discover(registry: &HostRegistry) -> Vec<HostCandidate> {
         .map(|(pid, host)| HostCandidate {
             pid,
             host: host.id().to_owned(),
-            display_name: host.display_name().to_owned(),
             attachable: host.is_attachable(),
             executable: executable_of(&system, pid),
         })
@@ -90,7 +88,6 @@ pub fn candidate(registry: &HostRegistry, pid: u32) -> Option<HostCandidate> {
     Some(HostCandidate {
         pid,
         host: host.id().to_owned(),
-        display_name: host.display_name().to_owned(),
         attachable: host.is_attachable(),
         executable: executable_of(&system, pid),
     })

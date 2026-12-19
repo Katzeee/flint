@@ -68,6 +68,7 @@ struct Shared {
     bound_bridge: SocketAddr,
     timeout: Duration,
     state_dir: StateDir,
+    hosts: Arc<flint_hosts::HostRegistry>,
     state: Mutex<State>,
     store: Store,
     shell: LocalShell,
@@ -187,6 +188,7 @@ impl Backend {
         let bound_control = control.local_addr().context("cannot read bound control address")?;
         let bound_bridge = bridge.local_addr().context("cannot read bound bridge address")?;
         let store = Store::open(config.state.workflows()).context("cannot open the workflow store")?;
+        let hosts = Arc::new(flint_hosts::HostRegistry::load(&config.state));
         let shell = LocalShell::new(config.state.root().to_path_buf());
         let peers = PeerManager::new().context("cannot initialize peer TLS identity")?;
         runtime
@@ -200,6 +202,7 @@ impl Backend {
             bound_bridge,
             timeout: config.timeout,
             state_dir: config.state,
+            hosts,
             state: Mutex::new(State::default()),
             store,
             shell,

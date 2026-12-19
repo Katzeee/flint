@@ -127,6 +127,20 @@ pub unsafe extern "C" fn flint_bridge_stopped(core: *const BridgeCore) -> bool {
 
 /// # Safety
 /// `core` must be null or a live handle from `flint_bridge_create` for the entire call.
+/// If `callback` is non-null, it must be safe to call from a background thread and remain
+/// valid until invoked, cleared with a null callback, or `flint_bridge_stop` returns.
+#[no_mangle]
+pub unsafe extern "C" fn flint_bridge_set_stop_callback(
+    core: *const BridgeCore,
+    context: usize,
+    callback: Option<unsafe extern "C" fn(usize)>,
+) -> bool {
+    core.as_ref()
+        .is_some_and(|core| core.set_stop_callback(context, callback))
+}
+
+/// # Safety
+/// `core` must be null or a live handle from `flint_bridge_create` for the entire call.
 #[no_mangle]
 pub unsafe extern "C" fn flint_bridge_instance_id(core: *const BridgeCore) -> *mut c_char {
     let Some(core) = core.as_ref() else {

@@ -5,3 +5,8 @@ display_name = "Python"
 mode = "inject"
 runtime = "cpython"
 python_dir = "python"
+
+[install]
+target = "python"
+format = "zip"
+python_library = ""

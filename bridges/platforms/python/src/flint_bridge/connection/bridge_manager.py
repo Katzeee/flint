@@ -99,8 +99,7 @@ class BridgeManager:
         port=None,
         name=None,
         token="",
-        target_pid=None,
-        expected_instance_id=None,
+        target=None,
     ):
         """Reuse a matching Bridge or bind this host's execution capabilities.
 
@@ -124,8 +123,7 @@ class BridgeManager:
                 token,
                 register_shutdown=self.register_shutdown,
                 on_shutdown=self._disconnect_instance,
-                target_pid=target_pid,
-                expected_instance_id=expected_instance_id,
+                target=target,
             )
             setattr(sys, _SERVICE, bridge)
             return bridge
@@ -136,21 +134,12 @@ class BridgeManager:
         port=None,
         name=None,
         token="",
-        target_pid=None,
-        expected_instance_id=None,
     ):
         """Apply settings without replacing the existing execution adapter."""
         with _lifecycle_lock():
             current = getattr(sys, _SERVICE, None)
             if current is None:
-                return self.connect(
-                    address,
-                    port,
-                    name,
-                    token,
-                    target_pid=target_pid,
-                    expected_instance_id=expected_instance_id,
-                )
+                return self.connect(address, port, name, token)
             if current.host != self.host:
                 raise RuntimeError("Disconnect the existing host Bridge before changing host type")
             current.apply_settings(address, port, current.name if name is None else name, token)
@@ -163,8 +152,7 @@ class BridgeManager:
         name=None,
         token="",
         timeout=20,
-        target_pid=None,
-        expected_instance_id=None,
+        target=None,
     ):
         """Schedule connection on the host thread and wait for registration.
 
@@ -182,14 +170,16 @@ class BridgeManager:
                 # before any Bridge component imports `threading`.
                 import threading  # noqa: F401
 
-                bridge = self.configure(
-                    address,
-                    port,
-                    name,
-                    token,
-                    target_pid=target_pid,
-                    expected_instance_id=expected_instance_id,
-                )
+                if target is not None:
+                    current = getattr(sys, _SERVICE, None)
+                    if current is None:
+                        bridge = self.connect(address, port, name, token, target=target)
+                    else:
+                        if current.instance_id != target["instance_id"]:
+                            raise RuntimeError("Existing Bridge targets a different process instance")
+                        bridge = self.configure(address, port, name, token)
+                else:
+                    bridge = self.configure(address, port, name, token)
             except BaseException as error:
                 attempt.set_exception(error)
             else:

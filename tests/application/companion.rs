@@ -301,6 +301,77 @@ fn external_companion_plugin_prepare_attach_execute_reconfigure_and_cleanup() ->
         "reconfigure must preserve Python state in the same companion process"
     );
 
+    // 5b. Re-attaching while host code is executing must fail cleanly without killing the Companion.
+    let release = app.directory.join("release-busy-companion");
+    let busy_code = format!(
+        "import time\nfrom pathlib import Path\nprint('companion-busy', flush=True)\nwhile not Path({}).exists():\n    time.sleep(0.05)",
+        serde_json::json!(release.to_string_lossy().as_ref())
+    );
+    let busy_exec = app.call(
+        "exec",
+        &[
+            "--instance-id",
+            &id_a,
+            "--workflow-id",
+            &wf,
+            "--detach",
+            "--code",
+            &busy_code,
+        ],
+        0,
+    )?;
+    wait_until(Duration::from_secs(15), || {
+        Ok(app.details(&wf, &busy_exec, 0)?["stdout"]
+            .as_str()
+            .is_some_and(|out| out.contains("companion-busy")))
+    })?;
+    let busy_refused = call_with_env(
+        "attach",
+        &[
+            "--pid",
+            &pid_a.to_string(),
+            "--host-kind",
+            "mock_companion",
+            "--name",
+            "AlphaRenamed",
+        ],
+        1,
+    )?;
+    assert_eq!(busy_refused["error"]["code"], "attach_failed", "{busy_refused}");
+    assert!(
+        busy_refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("executing host code"),
+        "expected busy refusal: {busy_refused}"
+    );
+    fs::write(&release, b"go")?;
+    wait_until(Duration::from_secs(15), || {
+        Ok(app.details(&wf, &busy_exec, 0)?["status"] == "succeeded")
+    })?;
+    // After busy execution finishes, the same Companion process must still answer re-attach.
+    let after_busy = call_with_env(
+        "attach",
+        &[
+            "--pid",
+            &pid_a.to_string(),
+            "--host-kind",
+            "mock_companion",
+            "--name",
+            "AlphaAfterBusy",
+        ],
+        0,
+    )?;
+    assert_eq!(after_busy["instance_id"], id_a);
+    assert_eq!(after_busy["registration"]["name"], "AlphaAfterBusy");
+    let run_a3 = app.execute(&id_a, &wf, "import os; print(state, os.getpid())", 0)?;
+    let detail_a3 = app.details(&wf, &run_a3, 0)?;
+    assert_eq!(detail_a3["status"], "succeeded", "{detail_a3}");
+    assert_eq!(
+        detail_a3["stdout"].as_str().unwrap().trim(),
+        format!("41 {companion_pid_a}")
+    );
+
     // 6. Killing target A causes its companion to exit and disconnect automatically while target B stays online.
     let _ = target_a.0.kill();
     let _ = target_a.0.wait();

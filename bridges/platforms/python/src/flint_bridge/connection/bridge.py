@@ -23,8 +23,7 @@ class Bridge:
         token="",
         register_shutdown=None,
         on_shutdown=None,
-        target_pid=None,
-        expected_instance_id=None,
+        target=None,
     ):
         self.host = host
         self._scheduler = capabilities.scheduler
@@ -37,10 +36,11 @@ class Bridge:
             "settings": _settings_payload(address, port, name, token),
             "runtime_version": platform.python_implementation() + " " + platform.python_version(),
         }
-        if target_pid is not None:
-            config["target_pid"] = int(target_pid)
-        if expected_instance_id is not None:
-            config["expected_instance_id"] = str(expected_instance_id)
+        if target is not None:
+            config["target"] = {
+                "pid": int(target["pid"]),
+                "instance_id": str(target["instance_id"]),
+            }
         try:
             if register_shutdown is not None:
                 self._unregister_shutdown = register_shutdown(self._handle_shutdown)
@@ -93,9 +93,9 @@ class Bridge:
     def busy(self):
         return self._core.busy
 
-    @property
-    def stopped(self):
-        return self._core.stopped
+    def on_target_exit(self, callback):
+        """Invoke `callback` once if the core stops asynchronously (e.g. watched target exits)."""
+        self._core.set_stop_callback(callback)
 
     @property
     def status(self):

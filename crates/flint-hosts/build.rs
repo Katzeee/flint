@@ -5,33 +5,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn files_under(root: &Path, directory: &Path, found: &mut Vec<(String, PathBuf)>) {
-    let mut entries: Vec<_> = fs::read_dir(directory)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", directory.display()))
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    entries.sort();
-    for path in entries {
-        let name = path.file_name().and_then(|value| value.to_str()).unwrap_or_default();
-        if path.is_dir() {
-            if name == "__pycache__" {
-                continue;
-            }
-            files_under(root, &path, found);
-        } else {
-            let relative = path.strip_prefix(root).unwrap().to_string_lossy();
-            found.push((relative.replace('\\', "/"), path));
-        }
-    }
-}
-
-fn tree(root: &Path) -> Vec<(String, PathBuf)> {
-    println!("cargo:rerun-if-changed={}", root.display());
-    let mut found = vec![];
-    files_under(root, root, &mut found);
-    found
-}
-
 fn sources(directory: &Path, extension: &str, prefix: &str) -> Vec<(String, PathBuf)> {
     println!("cargo:rerun-if-changed={}", directory.display());
     let mut found: Vec<_> = fs::read_dir(directory)
@@ -80,13 +53,8 @@ fn table(output: &mut String, name: &str, files: &[(String, PathBuf)]) {
     writeln!(output, "];").unwrap();
 }
 
-/// Compile a .NET host adapter project if the host directory contains a `.csproj`.
-fn build_dotnet_adapter(host_dir: &Path, bridges: &Path, out: &Path, assembly: &str) -> PathBuf {
-    for file in fs::read_dir(host_dir).unwrap().map(|entry| entry.unwrap().path()) {
-        if file.is_file() {
-            println!("cargo:rerun-if-changed={}", file.display());
-        }
-    }
+/// Compile a `.csproj` host adapter into `out` and return its `<ProjectName>.dll` output.
+fn build_dotnet_adapter(host_dir: &Path, csproj: &Path, bridges: &Path, out: &Path) -> (String, PathBuf) {
     println!("cargo:rerun-if-changed={}", bridges.join("global.json").display());
     let stem = host_dir.file_name().unwrap().to_string_lossy();
     let build = out.join(format!("{stem}-adapter"));
@@ -106,10 +74,11 @@ fn build_dotnet_adapter(host_dir: &Path, bridges: &Path, out: &Path, assembly: &
         .status()
         .expect("dotnet (from bridges/global.json) is required to build .NET host adapters");
     assert!(status.success(), ".NET adapter build failed in {}", host_dir.display());
-    build.join(assembly)
+    let assembly = format!("{}.dll", csproj.file_stem().unwrap().to_string_lossy());
+    (assembly.clone(), build.join(&assembly))
 }
 
-fn collect_py_tree(root: &Path, directory: &Path, out: &mut BTreeMap<String, PathBuf>) {
+fn collect_host_tree(root: &Path, directory: &Path, out: &mut BTreeMap<String, PathBuf>) {
     println!("cargo:rerun-if-changed={}", directory.display());
     let mut entries: Vec<_> = fs::read_dir(directory)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", directory.display()))
@@ -119,29 +88,22 @@ fn collect_py_tree(root: &Path, directory: &Path, out: &mut BTreeMap<String, Pat
     for path in entries {
         let name = path.file_name().and_then(|v| v.to_str()).unwrap_or_default();
         if path.is_dir() {
-            if name == "__pycache__" {
+            if matches!(name, "tests" | "__pycache__" | "bin" | "obj") {
                 continue;
             }
-            collect_py_tree(root, &path, out);
-        } else if path.extension().is_some_and(|ext| ext == "py") {
+            collect_host_tree(root, &path, out);
+        } else if path.is_file() {
+            if path.extension().is_some_and(|ext| ext == "pyc") {
+                continue;
+            }
+            println!("cargo:rerun-if-changed={}", path.display());
             let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
             out.insert(rel, path);
         }
     }
 }
 
-fn platform_matches(platforms: Option<&toml::Value>, os: &str, arch: &str) -> bool {
-    let Some(list) = platforms.and_then(|v| v.as_array()) else {
-        return true;
-    };
-    if list.is_empty() {
-        return true;
-    }
-    let current = format!("{os}-{arch}");
-    list.iter().filter_map(|v| v.as_str()).any(|p| p == os || p == current)
-}
-
-/// Discover all built-in host plugins under `bridges/hosts/*/host.toml`.
+/// Embed every built-in host directory under `bridges/hosts/*/` verbatim without interpreting `host.toml`.
 fn builtin_hosts(bridges: &Path, out: &Path, os: &str, arch: &str) -> Vec<(String, Vec<(String, PathBuf)>)> {
     let hosts_root = bridges.join("hosts");
     println!("cargo:rerun-if-changed={}", hosts_root.display());
@@ -154,61 +116,20 @@ fn builtin_hosts(bridges: &Path, out: &Path, os: &str, arch: &str) -> Vec<(Strin
 
     let mut result = Vec::new();
     for host_dir in dirs {
-        let manifest_path = host_dir.join("host.toml");
-        println!("cargo:rerun-if-changed={}", manifest_path.display());
-        let manifest: toml::Table = fs::read_to_string(&manifest_path)
-            .unwrap()
-            .parse()
-            .unwrap_or_else(|e| panic!("invalid {}: {e}", manifest_path.display()));
-        let id = manifest["id"].as_str().unwrap().to_owned();
+        let id = host_dir.file_name().unwrap().to_string_lossy().into_owned();
         let mut files = BTreeMap::<String, PathBuf>::new();
-        files.insert("host.toml".into(), manifest_path);
+        collect_host_tree(&host_dir, &host_dir, &mut files);
 
-        let mut built_assembly: Option<(String, PathBuf)> = None;
-        if let Some(attach) = manifest.get("attach").and_then(|v| v.as_table()) {
-            if let Some(py_dir) = attach.get("python_dir").and_then(|v| v.as_str()) {
-                collect_py_tree(&host_dir, &host_dir.join(py_dir), &mut files);
-            }
-            if attach.get("runtime").and_then(|v| v.as_str()) == Some("mono")
-                && platform_matches(attach.get("platforms"), os, arch)
-            {
-                let assembly = attach["assembly"].as_str().unwrap();
-                let direct = host_dir.join(assembly);
-                let built = if direct.is_file() {
-                    direct
-                } else {
-                    build_dotnet_adapter(&host_dir, bridges, out, assembly)
-                };
-                files.insert(assembly.into(), built.clone());
-                built_assembly = Some((assembly.into(), built));
-            }
-        }
-
-        if let Some(install) = manifest.get("install").and_then(|v| v.as_table()) {
-            if platform_matches(install.get("platforms"), os, arch) {
-                if let Some(entries) = install.get("files").and_then(|v| v.as_array()) {
-                    for entry in entries {
-                        let source = entry["source"].as_str().unwrap();
-                        if let Some((asm_name, asm_path)) = &built_assembly {
-                            if asm_name == source {
-                                files.insert(source.into(), asm_path.clone());
-                                continue;
-                            }
-                        }
-                        let full = host_dir.join(source);
-                        println!("cargo:rerun-if-changed={}", full.display());
-                        files.insert(source.into(), full);
-                    }
-                }
-                if let Some(trees) = install.get("trees").and_then(|v| v.as_array()) {
-                    for entry in trees {
-                        let source = entry["source"].as_str().unwrap();
-                        let tree_dir = host_dir.join(source);
-                        for (rel, full) in tree(&tree_dir) {
-                            files.insert(format!("{source}/{rel}"), full);
-                        }
-                    }
-                }
+        if os == "windows" && arch == "x86_64" {
+            let mut csprojs: Vec<PathBuf> = fs::read_dir(&host_dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "csproj"))
+                .collect();
+            csprojs.sort();
+            for csproj in csprojs {
+                let (assembly, built_path) = build_dotnet_adapter(&host_dir, &csproj, bridges, out);
+                files.insert(assembly, built_path);
             }
         }
 

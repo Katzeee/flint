@@ -2,11 +2,21 @@ use super::*;
 use flint_contracts::config::StateDir;
 
 #[test]
-fn every_builtin_host_and_platform_declaration_builds() {
+fn every_builtin_host_and_export_target_builds() {
     let registry = HostRegistry::builtin();
-    assert!(registry.hosts().count() >= 8);
+    assert!(registry.hosts().count() >= 10);
+    assert_eq!(registry.display_name(SHELL_HOST_ID), Some("Shell"));
+    assert_eq!(registry.display_name("wwise"), Some("Wwise"));
+
     for host in registry.hosts() {
-        if let Some(attach) = host.attach().unwrap() {
+        let materialized_attach = host.materialize_attach().unwrap();
+        assert_eq!(
+            host.is_attachable(),
+            materialized_attach.is_some(),
+            "capabilities.attachable diverged from materialize_attach for {}",
+            host.id()
+        );
+        if let Some(attach) = materialized_attach {
             match attach {
                 Attach::Inject(inject) => {
                     if let PlatformEntry::Python(entry) = inject.entry {
@@ -28,19 +38,40 @@ fn every_builtin_host_and_platform_declaration_builds() {
                 }
             }
         }
-        let _ = host.install().unwrap();
+        let materialized_export = host.materialize_export().unwrap();
+        assert_eq!(
+            host.is_exportable(),
+            materialized_export.is_some(),
+            "capabilities.exportable diverged from materialize_export for {}",
+            host.id()
+        );
     }
-    for platform in Platform::iter() {
-        let _ = platform.install().unwrap();
+
+    let targets = registry.export_targets();
+    assert!(targets.iter().any(|t| t == "python"));
+    if cfg!(windows) {
+        assert!(targets.iter().any(|t| t == "dotnet"));
     }
+    let py_export = registry
+        .get("standalone_python")
+        .unwrap()
+        .materialize_export()
+        .unwrap()
+        .unwrap();
+    assert!(
+        py_export
+            .layout
+            .files()
+            .any(|(path, _)| path == "flint_bridge/standalone_python/__init__.py")
+    );
 }
 
 #[test]
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn the_unity_package_manifest_carries_flint_version() {
     let registry = HostRegistry::builtin();
-    let install = registry.get("unity").unwrap().install().unwrap().unwrap();
-    let (_, manifest) = install
+    let export = registry.get("unity").unwrap().materialize_export().unwrap().unwrap();
+    let (_, manifest) = export
         .layout
         .files()
         .find(|(path, _)| *path == "package/package.json")
@@ -50,7 +81,7 @@ fn the_unity_package_manifest_carries_flint_version() {
 }
 
 #[test]
-fn external_companion_plugin_loads_and_assembles_under_flint_bridge() {
+fn external_companion_plugin_loads_and_conflicts_or_unknown_fields_are_rejected() {
     let temp = tempfile::tempdir().unwrap();
     let state = StateDir::new(temp.path().to_path_buf());
     let plugin_dir = state.host_plugins().join("demo_audio");
@@ -78,10 +109,37 @@ packages = ["demo-sdk==1.0.0"]
 
     // Duplicate of a built-in host must be ignored rather than overriding built-ins.
     let dup_dir = state.host_plugins().join("maya_override");
-    fs::create_dir_all(dup_dir.join("python")).unwrap();
+    fs::create_dir_all(&dup_dir).unwrap();
     fs::write(
         dup_dir.join("host.toml"),
         "id = \"maya\"\ndisplay_name = \"Hijacked Maya\"\n",
+    )
+    .unwrap();
+
+    // Reserved platform export name cannot be claimed by an external plugin ID.
+    let platform_hijack = state.host_plugins().join("python_override");
+    fs::create_dir_all(&platform_hijack).unwrap();
+    fs::write(
+        platform_hijack.join("host.toml"),
+        "id = \"python\"\ndisplay_name = \"Hijacked Python\"\n",
+    )
+    .unwrap();
+
+    // Typo inside `[attach]` must fail manifest deserialization.
+    let typo_dir = state.host_plugins().join("typo_attach");
+    fs::create_dir_all(&typo_dir).unwrap();
+    fs::write(
+        typo_dir.join("host.toml"),
+        r#"
+id = "typo_attach"
+display_name = "Typo"
+
+[attach]
+mode = "companion"
+runtime = "python"
+python_dir = "python"
+unknown_field = true
+"#,
     )
     .unwrap();
 
@@ -89,6 +147,8 @@ packages = ["demo-sdk==1.0.0"]
     assert_eq!(registry.display_name("maya"), Some("Maya"));
     assert_eq!(registry.display_name("demo_audio"), Some("Demo Audio"));
     assert_eq!(registry.display_name("shell"), Some("Shell"));
+    assert!(registry.get("python").is_none());
+    assert!(registry.get("typo_attach").is_none());
     assert_eq!(
         registry
             .classify_executable(OsStr::new("demoaudio.exe"))

@@ -8,7 +8,7 @@ use flint_contracts::{
     remote::LOCAL_NODE_ID,
 };
 use flint_hosts::{
-    SHELL_DISPLAY_NAME, SHELL_HOST_ID,
+    SHELL_HOST_ID,
     shell::{ShellJobHandle, ShellOutput, ShellRuntime, resolve_shell, run_shell_script},
 };
 use std::{
@@ -97,7 +97,7 @@ impl LocalShell {
             candidate: None,
             node_id: LOCAL_NODE_ID.to_string(),
             node_name: self.node_name.clone(),
-            host_display_name: Some(SHELL_DISPLAY_NAME.to_string()),
+            host_display_name: None,
         })
     }
 

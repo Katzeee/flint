@@ -15,7 +15,6 @@ fn apps_join_by_instance_identity_rather_than_pid() {
             HostCandidate {
                 pid,
                 host: "maya".into(),
-                display_name: "Maya".into(),
                 attachable: cfg!(windows),
                 executable: format!("maya-{pid}.exe"),
             },

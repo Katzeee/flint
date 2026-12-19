@@ -7,7 +7,7 @@ use crate::{
     runtime::python::{EnvError, resolve_prepared_env},
 };
 use anyhow::{Context, Result, bail, ensure};
-use flint_contracts::{config::StateDir, host_settings::HostSettings};
+use flint_contracts::{config::StateDir, host_settings::HostSettings, instance::TargetProcess};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -24,7 +24,22 @@ pub enum CompanionError {
     #[error(transparent)]
     EnvNotPrepared(#[from] EnvError),
     #[error(transparent)]
+    Control(#[from] ControlError),
+    #[error(transparent)]
     Other(#[from] anyhow::Error),
+}
+
+/// Outcome of a control-channel RPC to a running Companion subprocess.
+#[derive(Debug, thiserror::Error)]
+pub enum ControlError {
+    /// The Companion answered cleanly on a synchronized channel and rejected the request
+    /// (for example, while executing host code). The Companion remains reusable.
+    #[error("{0}")]
+    Rejected(String),
+    /// A transport, timeout, EOF, JSON decode, or response-ID error left the control stream
+    /// out of sync. The Companion has been terminated and must not be reused.
+    #[error(transparent)]
+    Broken(#[from] anyhow::Error),
 }
 
 pub struct CompanionAttach {
@@ -45,8 +60,7 @@ impl CompanionAttach {
 
     pub fn spawn(
         self,
-        target_pid: u32,
-        expected_instance_id: &str,
+        target: &TargetProcess,
         state: &StateDir,
         settings: HostSettings,
         request_id: &str,
@@ -54,7 +68,7 @@ impl CompanionAttach {
     ) -> Result<CompanionProcess, CompanionError> {
         let env = resolve_prepared_env(state, &self.host_id, &self.packages)?;
         let staged_root = stage(&state.attach_staging(), &self.layout).map_err(CompanionError::Other)?;
-        let ports = listening_tcp_ports(target_pid);
+        let ports = listening_tcp_ports(target.pid);
         let mut process = CompanionProcess::launch(
             &env.python.executable,
             &staged_root,
@@ -67,17 +81,15 @@ impl CompanionAttach {
             &ControlRequest::Start {
                 id: request_id.to_owned(),
                 module: self.module,
-                target_pid,
-                expected_instance_id: expected_instance_id.to_owned(),
+                target: target.clone(),
                 listening_ports: ports,
                 settings,
-                timeout_ms: timeout.as_millis() as u64,
             },
             timeout,
         );
         if let Err(error) = start_result {
             process.terminate();
-            return Err(CompanionError::Other(error));
+            return Err(CompanionError::Control(error));
         }
         Ok(process)
     }
@@ -89,16 +101,13 @@ enum ControlRequest {
     Start {
         id: String,
         module: String,
-        target_pid: u32,
-        expected_instance_id: String,
+        target: TargetProcess,
         listening_ports: Vec<u16>,
         settings: HostSettings,
-        timeout_ms: u64,
     },
     ApplySettings {
         id: String,
         settings: HostSettings,
-        timeout_ms: u64,
     },
     Shutdown {
         id: String,
@@ -234,12 +243,20 @@ impl CompanionProcess {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    pub fn apply_settings(&mut self, request_id: &str, settings: HostSettings, timeout: Duration) -> Result<()> {
+    pub fn stderr_summary(&self) -> String {
+        format_stderr(&read_stderr(&self.stderr_path))
+    }
+
+    pub fn apply_settings(
+        &mut self,
+        request_id: &str,
+        settings: HostSettings,
+        timeout: Duration,
+    ) -> Result<(), ControlError> {
         self.send_request(
             &ControlRequest::ApplySettings {
                 id: request_id.to_owned(),
                 settings,
-                timeout_ms: timeout.as_millis() as u64,
             },
             timeout,
         )
@@ -266,12 +283,35 @@ impl CompanionProcess {
         let _ = std::fs::remove_file(&self.stderr_path);
     }
 
-    fn send_request(&mut self, request: &ControlRequest, timeout: Duration) -> Result<()> {
+    fn send_request(&mut self, request: &ControlRequest, timeout: Duration) -> Result<(), ControlError> {
         let expected_id = match request {
             ControlRequest::Start { id, .. }
             | ControlRequest::ApplySettings { id, .. }
             | ControlRequest::Shutdown { id } => id.as_str(),
         };
+        let response = self.exchange(request, expected_id, timeout);
+        match response {
+            Ok(response) => {
+                if !response.ok {
+                    return Err(ControlError::Rejected(
+                        response
+                            .error
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| "companion rejected request".into()),
+                    ));
+                }
+                Ok(())
+            }
+            Err(error) => {
+                // Any transport, timeout, decode, or ID-mismatch failure leaves the line stream
+                // unsynchronized; terminate immediately so callers never reuse a poisoned channel.
+                self.terminate();
+                Err(ControlError::Broken(error))
+            }
+        }
+    }
+
+    fn exchange(&mut self, request: &ControlRequest, expected_id: &str, timeout: Duration) -> Result<ControlResponse> {
         let encoded = serde_json::to_string(request)?;
         self.writer.set_write_timeout(Some(timeout))?;
         self.reader.get_mut().set_read_timeout(Some(timeout))?;
@@ -292,16 +332,7 @@ impl CompanionProcess {
             "companion response id mismatch: expected {expected_id}, got {}",
             response.id
         );
-        if !response.ok {
-            bail!(
-                "{}",
-                response
-                    .error
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "companion rejected request".into())
-            );
-        }
-        Ok(())
+        Ok(response)
     }
 }
 
@@ -334,5 +365,75 @@ fn format_stderr(stderr: &str) -> String {
         String::new()
     } else {
         format!(": {stderr}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_control_exchange_terminates_process_so_channel_is_never_reused() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_thread = std::thread::spawn(move || {
+            let (mut server, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(server.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            // Reply with a mismatched response ID to simulate a desynchronized stream.
+            let _ = writeln!(server, r#"{{"id":"stale-id","ok":true}}"#);
+            let _ = server.flush();
+        });
+
+        let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let writer = client.try_clone().unwrap();
+        let reader = BufReader::new(client);
+
+        let mut cmd = {
+            #[cfg(windows)]
+            {
+                let mut c = Command::new(std::env::var_os("ComSpec").expect("ComSpec"));
+                c.args(["/d", "/c", "set /p FLINT_COMP_TEST="]);
+                c
+            }
+            #[cfg(not(windows))]
+            {
+                let mut c = Command::new("sh");
+                c.args(["-c", "read _"]);
+                c
+            }
+        };
+        let child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let job = attach_job(&child, Arc::new(AtomicBool::new(false))).unwrap();
+        let mut proc = CompanionProcess {
+            child,
+            job,
+            reader,
+            writer,
+            stderr_path: std::env::temp_dir().join("nonexistent-flint-companion-test.log"),
+        };
+
+        assert!(proc.is_alive());
+        let err = proc
+            .apply_settings(
+                "req-1",
+                HostSettings {
+                    address: "127.0.0.1".into(),
+                    port: Some(26321),
+                    name: "Test".into(),
+                    token: String::new(),
+                },
+                Duration::from_secs(2),
+            )
+            .unwrap_err();
+        assert!(matches!(err, ControlError::Broken(_)), "expected Broken, got {err:?}");
+        assert!(!proc.is_alive(), "broken channel must terminate the companion process");
+        server_thread.join().unwrap();
     }
 }

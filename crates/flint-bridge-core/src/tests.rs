@@ -499,13 +499,15 @@ fn target_pid_registers_under_target_identity_and_stops_when_target_exits() {
     let target_pid = child.id();
     let target_id = flint_contracts::instance::id_for_process(target_pid).unwrap();
 
-    // Mismatched expected_instance_id must be rejected before starting.
+    // Mismatched target.instance_id must be rejected before starting.
     let bad_options = serde_json::from_value(json!({
         "host": "companion-test",
         "runtime_version": "test",
         "settings": settings(1, "bad"),
-        "target_pid": target_pid,
-        "expected_instance_id": "wrong-instance-id"
+        "target": {
+            "pid": target_pid,
+            "instance_id": "wrong-instance-id"
+        }
     }))
     .unwrap();
     let bad_scope = TestScope::new();
@@ -524,8 +526,10 @@ fn target_pid_registers_under_target_identity_and_stops_when_target_exits() {
         "host": "companion-test",
         "runtime_version": "test",
         "settings": settings(backend.port, "Companion"),
-        "target_pid": target_pid,
-        "expected_instance_id": target_id,
+        "target": {
+            "pid": target_pid,
+            "instance_id": target_id
+        }
     }))
     .unwrap();
     let fake = Fake::new();
@@ -552,8 +556,17 @@ fn target_pid_registers_under_target_identity_and_stops_when_target_exits() {
     assert_eq!(registration.instance_id, target_id);
     assert!(!unsafe { flint_bridge_stopped(core.pointer) });
 
+    let notified = Box::into_raw(Box::new(std::sync::atomic::AtomicBool::new(false)));
+    unsafe extern "C" fn on_stop(ctx: usize) {
+        let flag = &*(ctx as *const std::sync::atomic::AtomicBool);
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    assert!(unsafe { flint_bridge_set_stop_callback(core.pointer, notified as usize, Some(on_stop)) });
+
     let _ = child.kill();
     let _ = child.wait();
-    wait_until(|| unsafe { flint_bridge_stopped(core.pointer) });
+    wait_until(|| unsafe { (&*notified).load(std::sync::atomic::Ordering::SeqCst) });
+    assert!(unsafe { flint_bridge_stopped(core.pointer) });
     drop(core);
+    drop(unsafe { Box::from_raw(notified) });
 }

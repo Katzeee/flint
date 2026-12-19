@@ -15,6 +15,7 @@ from .execution_adapter import ExecutionAdapter
 
 # Creation error codes from the native core.
 _CREATION_ERRORS = {1: "invalid_configuration", 2: "claimed", 3: "system"}
+_STOP_CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_size_t)
 
 
 def _library_name():
@@ -79,6 +80,8 @@ def _bind(bridge_api):
     bridge_api.flint_bridge_busy.restype = ctypes.c_bool
     bridge_api.flint_bridge_stopped.argtypes = [ctypes.c_void_p]
     bridge_api.flint_bridge_stopped.restype = ctypes.c_bool
+    bridge_api.flint_bridge_set_stop_callback.argtypes = [ctypes.c_void_p, ctypes.c_size_t, _STOP_CALLBACK]
+    bridge_api.flint_bridge_set_stop_callback.restype = ctypes.c_bool
     bridge_api.flint_bridge_instance_id.argtypes = [ctypes.c_void_p]
     bridge_api.flint_bridge_instance_id.restype = ctypes.c_void_p
     bridge_api.flint_bridge_status_json.argtypes = [ctypes.c_void_p]
@@ -96,6 +99,7 @@ def _bind(bridge_api):
 class NativeCore:
     def __init__(self, config, capabilities):
         self._bridge_api = _load_bridge_api()
+        self._stop_callback = None
         encoded = json.dumps(config, ensure_ascii=False).encode("utf-8")
         execution_adapter = ExecutionAdapter(self._bridge_api, capabilities)
         kind = ctypes.c_uint32()
@@ -125,9 +129,16 @@ class NativeCore:
     def busy(self):
         return bool(self._bridge_api.flint_bridge_busy(self._handle))
 
-    @property
-    def stopped(self):
-        return bool(self._bridge_api.flint_bridge_stopped(self._handle))
+    def set_stop_callback(self, callback):
+        if callback is None:
+            self._bridge_api.flint_bridge_set_stop_callback(self._handle, 0, _STOP_CALLBACK())
+            self._stop_callback = None
+            return
+        cb = _STOP_CALLBACK(lambda _ctx: callback())
+        self._stop_callback = cb
+        if not self._bridge_api.flint_bridge_set_stop_callback(self._handle, 0, cb):
+            self._stop_callback = None
+            callback()
 
     @property
     def instance_id(self):
@@ -163,3 +174,4 @@ class NativeCore:
         if self._handle:
             self._bridge_api.flint_bridge_destroy(self._handle)
             self._handle = None
+        self._stop_callback = None

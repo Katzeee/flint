@@ -11,6 +11,7 @@ fn application(directory: &Path) -> Application {
             timeout: std::time::Duration::from_secs(5),
             state: StateDir::new(directory.into()),
         },
+        hosts: OnceLock::new(),
     }
 }
 

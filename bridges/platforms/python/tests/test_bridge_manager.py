@@ -19,15 +19,13 @@ def integration(monkeypatch):
             token,
             register_shutdown=None,
             on_shutdown=None,
-            target_pid=None,
-            expected_instance_id=None,
+            target=None,
         ):
             self.capabilities = capabilities
             self.host, self.address, self.port = host, address, port
             self.name, self.token = name, token
-            self.target_pid = target_pid
-            self.expected_instance_id = expected_instance_id
-            self.instance_id = "instance-1"
+            self.target = target
+            self.instance_id = target["instance_id"] if target is not None else "instance-1"
             self.busy = False
             self._on_shutdown = on_shutdown
             self._unregister_shutdown = (

@@ -4,7 +4,6 @@ use flint_contracts::{
     protocol::{envelope::Payload, *},
     remote::{NodeTarget, parse_node_target},
 };
-use flint_hosts::HostRegistry;
 
 impl Application {
     pub async fn apps(&self, host: Option<String>, node_id: Option<String>) -> Result<Vec<App>> {
@@ -69,8 +68,8 @@ impl Application {
 
     pub async fn prepare_host(&self, host_id: String) -> Result<PrepareEnvOutcome> {
         let state = self.config.state.clone();
+        let registry = self.hosts();
         tokio::task::spawn_blocking(move || {
-            let registry = HostRegistry::load(&state);
             let plugin = registry.get(&host_id).ok_or_else(|| {
                 Failure::with_message(FailureCode::InvalidArguments, format!("unknown host {host_id:?}"))
             })?;

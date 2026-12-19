@@ -1,4 +1,5 @@
 pub(crate) use flint_contracts::host_settings::HostSettings;
+use flint_contracts::instance::TargetProcess;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -8,9 +9,7 @@ pub(crate) struct BridgeOptions {
     runtime_version: String,
     settings: HostSettings,
     #[serde(default)]
-    target_pid: Option<u32>,
-    #[serde(default)]
-    expected_instance_id: Option<String>,
+    target: Option<TargetProcess>,
 }
 
 impl BridgeOptions {
@@ -22,20 +21,21 @@ impl BridgeOptions {
         if !settings.valid() {
             anyhow::bail!("the address and instance name must be set and the port nonzero");
         }
-        if self.target_pid == Some(0) {
-            anyhow::bail!("target_pid must be nonzero");
-        }
-        if let Some(expected) = &self.expected_instance_id {
-            if expected.trim().is_empty() {
-                anyhow::bail!("expected_instance_id must not be empty");
+        if let Some(target) = &self.target {
+            if target.pid == 0 {
+                anyhow::bail!("target.pid must be nonzero");
+            }
+            if target.instance_id.trim().is_empty() {
+                anyhow::bail!("target.instance_id must not be empty");
             }
         }
+        let pid = self.target.as_ref().map_or_else(std::process::id, |t| t.pid);
         Ok((
             Identity {
                 host: self.host,
                 runtime_version: self.runtime_version,
-                pid: self.target_pid.unwrap_or_else(std::process::id),
-                expected_instance_id: self.expected_instance_id,
+                pid,
+                target: self.target,
             },
             settings,
         ))
@@ -46,7 +46,7 @@ pub(crate) struct Identity {
     pub(crate) host: String,
     pub(crate) runtime_version: String,
     pub(crate) pid: u32,
-    pub(crate) expected_instance_id: Option<String>,
+    pub(crate) target: Option<TargetProcess>,
 }
 
 // A revision identifies a settings application, including A -> B -> A changes.

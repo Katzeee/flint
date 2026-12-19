@@ -25,12 +25,14 @@ impl TestBackend {
         let bridge_addr = bridge.local_addr().unwrap();
         let state_dir = StateDir::new(dir.path().to_path_buf());
         let store = Store::open(state_dir.workflows()).unwrap();
+        let hosts = Arc::new(flint_hosts::HostRegistry::load(&state_dir));
         let shell = LocalShell::new(state_dir.root().to_path_buf());
         let peers = PeerManager::with_timings(timings).unwrap();
         let shared = Arc::new(Shared {
             bound_bridge: bridge_addr,
             timeout: Duration::from_secs(10),
             state_dir,
+            hosts,
             state: Mutex::new(State::default()),
             store,
             shell,

@@ -9,6 +9,14 @@ use flint_contracts::{
 };
 use std::path::Path;
 
+pub(crate) fn host_module(host_id: &str) -> String {
+    format!("flint_bridge.{host_id}")
+}
+
+pub(crate) fn host_dir(host_id: &str) -> String {
+    format!("flint_bridge/{host_id}")
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Entry {
     pub host: String,
@@ -16,7 +24,7 @@ pub(crate) struct Entry {
 
 impl Entry {
     pub(crate) fn module(&self) -> String {
-        format!("flint_bridge.{}", self.host)
+        host_module(&self.host)
     }
 }
 

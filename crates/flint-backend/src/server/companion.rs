@@ -3,9 +3,10 @@
 use flint_contracts::{
     config::StateDir,
     host_settings::HostSettings,
+    instance::TargetProcess,
     protocol::{Failure, FailureCode},
 };
-use flint_hosts::{CompanionAttach, CompanionError, CompanionProcess};
+use flint_hosts::{CompanionAttach, CompanionError, CompanionProcess, ControlError};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -29,24 +30,23 @@ impl CompanionSupervisor {
             .clone()
     }
 
-    /// Starts a new Companion Bridge or reconfigures the existing live one for `expected_id`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn attach(
+    /// Starts a new Companion Bridge or applies settings to the existing live one for `target`.
+    pub(super) async fn start_or_configure(
         &self,
         companion: CompanionAttach,
-        target_pid: u32,
-        expected_id: &str,
+        target: &TargetProcess,
         request_id: &str,
         state: &StateDir,
         settings: HostSettings,
         timeout: Duration,
-    ) -> Result<(), Failure> {
-        let existing = self.companions.lock().unwrap().get(expected_id).cloned();
+    ) -> Result<Arc<Mutex<CompanionProcess>>, Failure> {
+        let existing = self.companions.lock().unwrap().get(&target.instance_id).cloned();
         if let Some(handle) = existing {
             let req_id = request_id.to_owned();
             let retry_settings = settings.clone();
+            let handle_for_call = handle.clone();
             let alive_result = tokio::task::spawn_blocking(move || {
-                let mut proc = handle.lock().unwrap();
+                let mut proc = handle_for_call.lock().unwrap();
                 if !proc.is_alive() {
                     return None;
                 }
@@ -56,32 +56,52 @@ impl CompanionSupervisor {
             .map_err(|error| Failure::caused_by(FailureCode::InternalError, &error))?;
 
             if let Some(result) = alive_result {
-                return result.map_err(|error| Failure::caused_by(FailureCode::AttachFailed, error.as_ref()));
+                return match result {
+                    Ok(()) => Ok(handle),
+                    Err(ControlError::Rejected(reason)) => {
+                        // Clean refusal on a healthy channel (e.g. busy executing host code): keep process alive.
+                        Err(Failure::with_message(FailureCode::AttachFailed, reason))
+                    }
+                    Err(ControlError::Broken(error)) => {
+                        // Stream is unsynchronized and the process was already terminated: evict so next attach respawns.
+                        self.companions.lock().unwrap().remove(&target.instance_id);
+                        Err(Failure::caused_by(FailureCode::AttachFailed, error.as_ref()))
+                    }
+                };
             }
             // The previous companion exited (e.g. target or bridge stopped); remove the stale entry.
-            self.companions.lock().unwrap().remove(expected_id);
+            self.companions.lock().unwrap().remove(&target.instance_id);
         }
 
-        let expected = expected_id.to_owned();
+        let target_owned = target.clone();
         let req_id = request_id.to_owned();
         let state = state.clone();
-        let spawned = tokio::task::spawn_blocking(move || {
-            companion.spawn(target_pid, &expected, &state, settings, &req_id, timeout)
-        })
-        .await
-        .map_err(|error| Failure::caused_by(FailureCode::InternalError, &error))?
-        .map_err(|error| match error {
-            CompanionError::EnvNotPrepared(env_err) => {
-                Failure::with_message(FailureCode::AttachFailed, env_err.to_string())
-            }
-            CompanionError::Other(err) => Failure::caused_by(FailureCode::AttachFailed, err.as_ref()),
-        })?;
+        let spawned =
+            tokio::task::spawn_blocking(move || companion.spawn(&target_owned, &state, settings, &req_id, timeout))
+                .await
+                .map_err(|error| Failure::caused_by(FailureCode::InternalError, &error))?
+                .map_err(|error| match error {
+                    CompanionError::EnvNotPrepared(env_err) => {
+                        Failure::with_message(FailureCode::AttachFailed, env_err.to_string())
+                    }
+                    CompanionError::Control(ControlError::Rejected(reason)) => {
+                        Failure::with_message(FailureCode::AttachFailed, reason)
+                    }
+                    CompanionError::Control(ControlError::Broken(err)) | CompanionError::Other(err) => {
+                        Failure::caused_by(FailureCode::AttachFailed, err.as_ref())
+                    }
+                })?;
 
+        let handle = Arc::new(Mutex::new(spawned));
         self.companions
             .lock()
             .unwrap()
-            .insert(expected_id.to_owned(), Arc::new(Mutex::new(spawned)));
-        Ok(())
+            .insert(target.instance_id.clone(), handle.clone());
+        Ok(handle)
+    }
+
+    pub(super) fn evict(&self, instance_id: &str) {
+        self.companions.lock().unwrap().remove(instance_id);
     }
 
     pub(super) fn sweep(&self) {

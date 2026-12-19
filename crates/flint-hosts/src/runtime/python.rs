@@ -210,9 +210,20 @@ pub fn resolve_base_python(state: &StateDir) -> Result<ResolvedPython> {
 fn env_hash(python: &ResolvedPython, packages: &[String]) -> String {
     let mut sorted = packages.to_vec();
     sorted.sort();
+    let canonical = fs::canonicalize(&python.executable).unwrap_or_else(|_| python.executable.clone());
+    let exe_key = {
+        let text = canonical.to_string_lossy();
+        if cfg!(windows) {
+            text.to_ascii_lowercase()
+        } else {
+            text.into_owned()
+        }
+    };
     let mut hasher = Sha256::new();
-    hasher.update(b"flint-python-host-env-v1\0");
+    hasher.update(b"flint-python-host-env-v2\0");
     hasher.update(python.abi_tag.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(exe_key.as_bytes());
     hasher.update(b"\0");
     for package in &sorted {
         hasher.update(package.as_bytes());

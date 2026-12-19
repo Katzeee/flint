@@ -11,10 +11,10 @@ pub mod shell;
 mod window;
 
 pub use attach::{InjectAttach, attach_outcome};
-pub use companion::{CompanionAttach, CompanionError, CompanionProcess};
+pub use companion::{CompanionAttach, CompanionError, CompanionProcess, ControlError};
 pub use discovery::{HostCandidate, candidate, discover};
 pub use platform::Platform;
-pub use plugin::{Attach, AttachLookupError, HostPlugin, HostRegistry, SHELL_DISPLAY_NAME, SHELL_HOST_ID};
+pub use plugin::{Attach, AttachLookupError, HostCapabilities, HostPlugin, HostRegistry, SHELL_HOST_ID};
 pub use runtime::python::{EnvError, PrepareEnvOutcome};
 pub use window::{CandidateInfo, WindowInfo, WindowPreview, allow_focus, candidate_info, focus_application};
 

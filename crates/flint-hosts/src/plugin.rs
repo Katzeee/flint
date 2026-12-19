@@ -24,7 +24,6 @@ use std::{
 use strum::IntoEnumIterator;
 
 pub const SHELL_HOST_ID: &str = "shell";
-pub const SHELL_DISPLAY_NAME: &str = "Shell";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,7 +48,7 @@ pub enum AttachManifest {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "runtime", rename_all = "snake_case")]
+#[serde(tag = "runtime", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InjectManifest {
     Cpython {
         #[serde(default)]
@@ -68,7 +67,7 @@ pub enum InjectManifest {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "runtime", rename_all = "snake_case")]
+#[serde(tag = "runtime", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CompanionManifest {
     Python {
         #[serde(default)]
@@ -82,11 +81,15 @@ pub enum CompanionManifest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallManifest {
+    #[serde(default)]
+    pub target: Option<String>,
     pub format: Format,
     #[serde(default)]
     pub platforms: Vec<String>,
     #[serde(default)]
     pub python_library: Option<String>,
+    #[serde(default)]
+    pub dotnet_library: Option<String>,
     #[serde(default)]
     pub native_core_dir: Option<String>,
     #[serde(default)]
@@ -102,6 +105,13 @@ pub struct InstallManifest {
 pub struct InstallCopy {
     pub source: String,
     pub dest: String,
+}
+
+/// Pure static capabilities computed once from a plugin's manifest for this platform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostCapabilities {
+    pub attachable: bool,
+    pub exportable: bool,
 }
 
 #[derive(Clone)]
@@ -195,15 +205,42 @@ fn platform_matches(platforms: &[String]) -> bool {
     platforms.iter().any(|p| p == os || p == &current)
 }
 
+fn is_valid_identifier(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+fn is_platform_name(name: &str) -> bool {
+    Platform::iter().any(|platform| platform.name() == name)
+}
+
 fn validate_host_id(id: &str) -> Result<()> {
-    ensure!(!id.is_empty(), "host id must not be empty");
-    ensure!(id != SHELL_HOST_ID, "host id {SHELL_HOST_ID:?} is reserved");
     ensure!(
-        id.chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'),
+        is_valid_identifier(id),
         "host id {id:?} must contain only lowercase ASCII letters, digits, '_' or '-'"
     );
+    ensure!(
+        !is_platform_name(id),
+        "host id {id:?} is reserved for a language platform export"
+    );
     Ok(())
+}
+
+fn compute_capabilities(manifest: &HostManifest) -> HostCapabilities {
+    let attachable = match manifest.attach.as_ref() {
+        Some(AttachManifest::Inject(
+            InjectManifest::Cpython { platforms, .. } | InjectManifest::Mono { platforms, .. },
+        )) => cfg!(windows) && platform_matches(platforms),
+        Some(AttachManifest::Companion(CompanionManifest::Python { platforms, .. })) => platform_matches(platforms),
+        None => false,
+    };
+    let exportable = manifest
+        .install
+        .as_ref()
+        .is_some_and(|install| platform_matches(&install.platforms));
+    HostCapabilities { attachable, exportable }
 }
 
 pub enum Attach {
@@ -211,7 +248,7 @@ pub enum Attach {
     Companion(CompanionAttach),
 }
 
-pub(crate) struct Install {
+pub(crate) struct ExportSpec {
     pub format: Format,
     pub layout: Layout,
 }
@@ -219,6 +256,7 @@ pub(crate) struct Install {
 #[derive(Clone)]
 pub struct HostPlugin {
     manifest: HostManifest,
+    capabilities: HostCapabilities,
     source: HostSource,
 }
 
@@ -228,12 +266,23 @@ impl HostPlugin {
         let text = std::str::from_utf8(&bytes).context("host.toml is not UTF-8")?;
         let manifest: HostManifest = toml::from_str(text).context("invalid host.toml")?;
         validate_host_id(&manifest.id)?;
+        if let Some(target) = manifest.install.as_ref().and_then(|install| install.target.as_deref()) {
+            ensure!(
+                is_valid_identifier(target),
+                "export target {target:?} must contain only lowercase ASCII letters, digits, '_' or '-'"
+            );
+        }
         ensure!(
             !manifest.display_name.trim().is_empty(),
             "host {} display_name must not be empty",
             manifest.id
         );
-        Ok(Self { manifest, source })
+        let capabilities = compute_capabilities(&manifest);
+        Ok(Self {
+            manifest,
+            capabilities,
+            source,
+        })
     }
 
     pub fn id(&self) -> &str {
@@ -242,6 +291,25 @@ impl HostPlugin {
 
     pub fn display_name(&self) -> &str {
         &self.manifest.display_name
+    }
+
+    pub fn capabilities(&self) -> HostCapabilities {
+        self.capabilities
+    }
+
+    pub fn is_attachable(&self) -> bool {
+        self.capabilities.attachable
+    }
+
+    pub fn is_exportable(&self) -> bool {
+        self.capabilities.exportable
+    }
+
+    pub fn export_target(&self) -> Option<&str> {
+        self.manifest
+            .install
+            .as_ref()
+            .map(|install| install.target.as_deref().unwrap_or(self.manifest.id.as_str()))
     }
 
     pub fn excludes_same_host_children(&self) -> bool {
@@ -270,7 +338,7 @@ impl HostPlugin {
     fn assemble_python_layout(&self, root: &str, python_dir: &str) -> Result<Layout> {
         let mut layout = Platform::Python.library(root)?;
         let host_files = self.source.collect_dir(python_dir, true)?;
-        let host_pkg_prefix = join(root, &format!("flint_bridge/{}", self.manifest.id));
+        let host_pkg_prefix = join(root, &python::host_dir(&self.manifest.id));
         let mut has_init = false;
         for (rel, bytes) in host_files {
             if rel == "__init__.py" {
@@ -286,19 +354,16 @@ impl HostPlugin {
         Ok(layout)
     }
 
-    pub fn is_attachable(&self) -> bool {
-        self.attach().ok().flatten().is_some()
-    }
-
-    pub fn attach(&self) -> Result<Option<Attach>> {
+    /// Materializes attach artifacts (staged layout + entry/companion spec). Only called when attaching.
+    pub fn materialize_attach(&self) -> Result<Option<Attach>> {
+        if !self.capabilities.attachable {
+            return Ok(None);
+        }
         let Some(attach) = &self.manifest.attach else {
             return Ok(None);
         };
         match attach {
-            AttachManifest::Inject(InjectManifest::Cpython { platforms, python_dir }) => {
-                if !cfg!(windows) || !platform_matches(platforms) {
-                    return Ok(None);
-                }
+            AttachManifest::Inject(InjectManifest::Cpython { python_dir, .. }) => {
                 let layout = self.assemble_python_layout("", python_dir)?;
                 Ok(Some(Attach::Inject(InjectAttach {
                     layout,
@@ -308,15 +373,12 @@ impl HostPlugin {
                 })))
             }
             AttachManifest::Inject(InjectManifest::Mono {
-                platforms,
                 assembly,
                 entry,
                 domain,
                 reload_assemblies,
+                ..
             }) => {
-                if !cfg!(windows) || !platform_matches(platforms) {
-                    return Ok(None);
-                }
                 let assembly_bytes = self.source.read_file(assembly)?;
                 let layout = Layout::default()
                     .owned_file(assembly, assembly_bytes)?
@@ -332,38 +394,26 @@ impl HostPlugin {
                 })))
             }
             AttachManifest::Companion(CompanionManifest::Python {
-                platforms,
-                python_dir,
-                packages,
+                python_dir, packages, ..
             }) => {
-                if !platform_matches(platforms) {
-                    return Ok(None);
-                }
                 let layout = self.assemble_python_layout("", python_dir)?;
                 Ok(Some(Attach::Companion(CompanionAttach {
                     host_id: self.manifest.id.clone(),
                     layout,
-                    module: format!("flint_bridge.{}", self.manifest.id),
+                    module: python::host_module(&self.manifest.id),
                     packages: packages.clone(),
                 })))
             }
         }
     }
 
-    pub fn is_exportable(&self) -> bool {
-        self.manifest
-            .install
-            .as_ref()
-            .is_some_and(|install| platform_matches(&install.platforms))
-    }
-
-    pub(crate) fn install(&self) -> Result<Option<Install>> {
+    pub(crate) fn materialize_export(&self) -> Result<Option<ExportSpec>> {
+        if !self.capabilities.exportable {
+            return Ok(None);
+        }
         let Some(install) = &self.manifest.install else {
             return Ok(None);
         };
-        if !platform_matches(&install.platforms) {
-            return Ok(None);
-        }
         let mut layout = Layout::default();
         for copy in &install.trees {
             for (rel, bytes) in self.source.collect_dir(&copy.source, false)? {
@@ -382,13 +432,16 @@ impl HostPlugin {
             };
             layout = layout.merge(py_layout)?;
         }
+        if let Some(dotnet_root) = &install.dotnet_library {
+            layout = layout.merge(Platform::Dotnet.library(dotnet_root)?)?;
+        }
         if let Some(core_dir) = &install.native_core_dir {
             layout = layout.file(&join(core_dir, CORE), NATIVE_CORE)?;
         }
         for path in &install.versioned {
             layout = layout.versioned(path)?;
         }
-        Ok(Some(Install {
+        Ok(Some(ExportSpec {
             format: install.format,
             layout,
         }))
@@ -421,22 +474,30 @@ pub enum AttachLookupError {
 #[derive(Clone)]
 pub struct HostRegistry {
     hosts: BTreeMap<String, HostPlugin>,
+    exports: BTreeMap<String, String>,
 }
 
 impl HostRegistry {
     /// Loads only built-in hosts embedded in this binary.
     pub fn builtin() -> Self {
         let mut hosts = BTreeMap::new();
+        let mut exports = BTreeMap::new();
         for (id, files) in BUILTIN_HOSTS {
             let plugin = HostPlugin::from_source(HostSource::Builtin(files))
                 .unwrap_or_else(|e| panic!("invalid built-in host plugin {id}: {e:#}"));
             assert_eq!(plugin.id(), *id, "built-in host id mismatch for {id}");
+            if let Some(target) = plugin.export_target() {
+                assert!(
+                    exports.insert(target.to_owned(), plugin.id().to_owned()).is_none(),
+                    "duplicate built-in export target {target}"
+                );
+            }
             assert!(
                 hosts.insert(plugin.id().to_owned(), plugin).is_none(),
                 "duplicate built-in host {id}"
             );
         }
-        Self { hosts }
+        Self { hosts, exports }
     }
 
     /// Loads built-in hosts plus valid external plugins under `state.host_plugins()`.
@@ -464,6 +525,17 @@ impl HostRegistry {
                         );
                         continue;
                     }
+                    if let Some(target) = plugin.export_target() {
+                        if registry.exports.contains_key(target) || is_platform_name(target) {
+                            eprintln!(
+                                "ignoring external host plugin {} in {}: conflicting export target {target:?}",
+                                plugin.id(),
+                                plugin_dir.display()
+                            );
+                            continue;
+                        }
+                        registry.exports.insert(target.to_owned(), plugin.id().to_owned());
+                    }
                     registry.hosts.insert(plugin.id().to_owned(), plugin);
                 }
                 Err(error) => {
@@ -483,9 +555,6 @@ impl HostRegistry {
     }
 
     pub fn display_name(&self, id: &str) -> Option<&str> {
-        if id == SHELL_HOST_ID {
-            return Some(SHELL_DISPLAY_NAME);
-        }
         self.hosts.get(id).map(HostPlugin::display_name)
     }
 
@@ -499,47 +568,32 @@ impl HostRegistry {
             .get(id)
             .ok_or_else(|| AttachLookupError::UnknownHost(id.to_owned()))?;
         plugin
-            .attach()
+            .materialize_attach()
             .map_err(AttachLookupError::InvalidPlugin)?
             .ok_or_else(|| AttachLookupError::Unsupported(id.to_owned()))
     }
 
     pub fn export_targets(&self) -> Vec<String> {
-        let mut targets: Vec<String> = self
-            .hosts
-            .values()
-            .filter(|host| host.is_exportable())
-            .map(|host| host.id().to_owned())
-            .collect();
-        for platform in Platform::iter() {
-            if platform.install().ok().flatten().is_some() {
-                targets.push(platform.name().to_owned());
-            }
-        }
-        targets
+        self.exports
+            .iter()
+            .filter(|(_, host_id)| self.hosts.get(*host_id).is_some_and(HostPlugin::is_exportable))
+            .map(|(target, _)| target.clone())
+            .collect()
     }
 
     pub fn export(&self, target: &str, output: Option<&Path>) -> Result<PathBuf> {
-        let install = if let Some(host) = self.hosts.get(target) {
-            host.install()?
-                .with_context(|| format!("{target} has no export on this platform"))?
-        } else if let Ok(platform) = target.parse::<Platform>() {
-            let mut install = platform
-                .install()?
-                .with_context(|| format!("{target} has no export on this platform"))?;
-            if platform == Platform::Python {
-                if let Some(standalone) = self.hosts.get("standalone_python") {
-                    if let Some(py_dir) = standalone.python_dir_for_host() {
-                        install.layout = standalone.assemble_python_layout("", py_dir)?;
-                    }
-                }
-            }
-            install
-        } else {
+        let Some(host_id) = self.exports.get(target) else {
             let available = self.export_targets().join(", ");
             bail!("unknown export target {target:?}; available: {available}");
         };
-        let extension = install.format.extension();
+        let host = self
+            .hosts
+            .get(host_id)
+            .with_context(|| format!("missing export provider {host_id} for {target}"))?;
+        let spec = host
+            .materialize_export()?
+            .with_context(|| format!("{target} has no export on this platform"))?;
+        let extension = spec.format.extension();
         let output = output.map_or_else(
             || PathBuf::from(format!("flint-{target}.{extension}")),
             Path::to_path_buf,
@@ -548,7 +602,7 @@ impl HostRegistry {
             output.extension().is_some_and(|value| value == extension),
             "expected a .{extension} output file"
         );
-        write_archive(&install.layout, install.format, &output)?;
+        write_archive(&spec.layout, spec.format, &output)?;
         Ok(output)
     }
 }

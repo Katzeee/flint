@@ -30,7 +30,7 @@ static CAPTURE_SLOTS: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>
     std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
 
 pub async fn candidate_info(
-    registry: crate::HostRegistry,
+    registry: std::sync::Arc<crate::HostRegistry>,
     pid: u32,
     include_preview: bool,
 ) -> Result<CandidateInfo, HostError> {
