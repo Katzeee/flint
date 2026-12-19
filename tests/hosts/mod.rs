@@ -1,6 +1,7 @@
 mod injection;
 mod package;
 mod unity;
+mod wwise;
 
 use anyhow::{Context, Result};
 use std::{env, path::PathBuf};

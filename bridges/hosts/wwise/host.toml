@@ -1,0 +1,9 @@
+id = "wwise"
+display_name = "Wwise"
+executables = ["Wwise.exe", "WwiseConsole.exe"]
+
+[attach]
+mode = "companion"
+runtime = "python"
+python_dir = "python"
+packages = ["waapi-client==0.8.1"]
