@@ -93,6 +93,28 @@ class BridgeManager:
     dispatch_initialization: Callable[[Callable[[], None]], None]
     register_shutdown: Optional[Callable[[Callable[[], None]], Callable[[], None]]] = None
 
+    @classmethod
+    def standard(
+        cls,
+        host: str,
+        create_scheduler: Optional[Callable[[], object]] = None,
+        dispatch_initialization: Optional[Callable[[Callable[[], None]], None]] = None,
+        namespace=None,
+        register_shutdown: Optional[Callable[[Callable[[], None]], Callable[[], None]]] = None,
+    ):
+        """Build a BridgeManager backed by CodeExecutor, defaulting to WorkerThread and inline dispatch."""
+        dispatcher = (lambda callback: callback()) if dispatch_initialization is None else dispatch_initialization
+
+        def create_execution():
+            from ..execution.executor import CodeExecutor
+            from ..execution.scheduling import WorkerThread
+
+            scheduler = WorkerThread() if create_scheduler is None else create_scheduler()
+            ns = namespace() if callable(namespace) else namespace
+            return ExecutionCapabilities(CodeExecutor(ns), scheduler)
+
+        return cls(host, create_execution, dispatcher, register_shutdown)
+
     def connect(
         self,
         address="127.0.0.1",

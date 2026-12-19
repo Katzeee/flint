@@ -1,5 +1,7 @@
 use super::*;
+use crate::platform::PlatformEntry;
 use flint_contracts::config::StateDir;
+use std::fs;
 
 #[test]
 fn every_builtin_host_and_export_target_builds() {
@@ -11,7 +13,7 @@ fn every_builtin_host_and_export_target_builds() {
     for host in registry.hosts() {
         let materialized_attach = host.materialize_attach().unwrap();
         assert_eq!(
-            host.is_attachable(),
+            host.capabilities().attachable,
             materialized_attach.is_some(),
             "capabilities.attachable diverged from materialize_attach for {}",
             host.id()
@@ -40,7 +42,7 @@ fn every_builtin_host_and_export_target_builds() {
         }
         let materialized_export = host.materialize_export().unwrap();
         assert_eq!(
-            host.is_exportable(),
+            host.capabilities().exportable,
             materialized_export.is_some(),
             "capabilities.exportable diverged from materialize_export for {}",
             host.id()
@@ -159,7 +161,8 @@ unknown_field = true
         panic!("expected companion attach");
     };
     assert_eq!(companion.module, "flint_bridge.demo_audio");
-    assert_eq!(companion.packages, vec!["demo-sdk==1.0.0"]);
+    let HostRuntime::Python { packages } = companion.runtime();
+    assert_eq!(packages, &vec!["demo-sdk==1.0.0".to_string()]);
     assert!(
         companion
             .layout

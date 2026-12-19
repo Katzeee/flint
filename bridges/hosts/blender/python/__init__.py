@@ -1,7 +1,4 @@
 from .. import BridgeManager
-from ..execution.executor import CodeExecutor
-from ..execution.capabilities import ExecutionCapabilities
-
 from .scheduler import BlenderTimerQueue
 
 
@@ -26,8 +23,4 @@ def dispatch_initialization(callback):
     bpy.app.timers.register(once, first_interval=0.0)
 
 
-def create_execution():
-    return ExecutionCapabilities(CodeExecutor(), create_scheduler())
-
-
-manager = BridgeManager("blender", create_execution, dispatch_initialization)
+manager = BridgeManager.standard("blender", create_scheduler, dispatch_initialization)

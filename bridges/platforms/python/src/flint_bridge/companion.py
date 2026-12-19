@@ -57,10 +57,12 @@ def run_control_loop(control_sock, auth_token):
                 line = raw.decode("utf-8").strip()
                 if not line:
                     continue
-                request = json.loads(line)
-                req_id = request["id"]
-                op = request["op"]
+                req_id = ""
+                op = ""
                 try:
+                    request = json.loads(line)
+                    req_id = request["id"]
+                    op = request["op"]
                     if op == "start":
                         if manager is not None:
                             raise RuntimeError("companion already started")

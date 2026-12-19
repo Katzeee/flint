@@ -9,7 +9,7 @@ use flint_contracts::{
 };
 use flint_hosts::{
     SHELL_HOST_ID,
-    shell::{ShellJobHandle, ShellOutput, ShellRuntime, resolve_shell, run_shell_script},
+    os::shell::{ShellJobHandle, ShellOutput, ShellRuntime, resolve_shell, run_shell_script},
 };
 use std::{
     collections::HashMap,

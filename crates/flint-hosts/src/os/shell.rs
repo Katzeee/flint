@@ -6,7 +6,7 @@
 //! exclusively created temporary `.ps1` file invoked from an outer wrapper so
 //! `using` and `param(...)` blocks stay at the top of the user's script.
 
-use crate::job::{PlatformJob, ProcessJobHandle};
+use super::job::{PlatformJob, ProcessJobHandle};
 use anyhow::{Context, Result};
 use std::{
     fs::{self, OpenOptions},

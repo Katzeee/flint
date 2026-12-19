@@ -1,6 +1,4 @@
 from .. import BridgeManager
-from ..execution.capabilities import ExecutionCapabilities
-from ..execution.executor import CodeExecutor
 from .scheduler import UnrealTickerQueue
 
 
@@ -12,6 +10,12 @@ def create_scheduler():
     if not hasattr(unreal, "register_ticker_callback"):
         raise RuntimeError("Unreal Python runtime does not expose unreal.register_ticker_callback")
     return UnrealTickerQueue(unreal)
+
+
+def namespace():
+    import unreal
+
+    return {"unreal": unreal}
 
 
 def dispatch_initialization(callback):
@@ -40,10 +44,10 @@ def register_shutdown(callback):
     return lambda: unreal.unregister_python_shutdown_callback(handle)
 
 
-def create_execution():
-    import unreal
-
-    return ExecutionCapabilities(CodeExecutor({"unreal": unreal}), create_scheduler())
-
-
-manager = BridgeManager("unreal", create_execution, dispatch_initialization, register_shutdown)
+manager = BridgeManager.standard(
+    "unreal",
+    create_scheduler,
+    dispatch_initialization,
+    namespace=namespace,
+    register_shutdown=register_shutdown,
+)

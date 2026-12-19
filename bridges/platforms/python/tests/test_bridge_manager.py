@@ -140,3 +140,31 @@ def test_shutdown_hook_disconnects_only_its_own_idle_instance(integration):
     callbacks[0]()
     assert owner.current() is second
     assert owner.disconnect()
+
+
+def test_standard_builds_default_and_custom_host_managers():
+    default_mgr = BridgeManager.standard("demo")
+    caps = default_mgr.create_execution()
+    try:
+        assert default_mgr.host == "demo"
+        called = []
+        default_mgr.dispatch_initialization(lambda: called.append(True))
+        assert called == [True]
+    finally:
+        caps.scheduler.close()
+
+    custom_scheduler = object()
+    custom_mgr = BridgeManager.standard(
+        "custom",
+        create_scheduler=lambda: custom_scheduler,
+        namespace=lambda: {"answer": 42},
+    )
+    custom_caps = custom_mgr.create_execution()
+    assert custom_caps.scheduler is custom_scheduler
+    import io
+
+    out, err = io.StringIO(), io.StringIO()
+    compiled = custom_caps.executor.prepare({"code": "print(answer)"})
+    custom_caps.executor.run(compiled, out, err)
+    assert out.getvalue().strip() == "42"
+    assert err.getvalue() == ""

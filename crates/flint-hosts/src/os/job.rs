@@ -25,6 +25,22 @@ impl ProcessJobHandle {
         }
     }
 
+    /// Assigns `child` to a new OS process job handle that tears down its tree on terminate or drop.
+    pub fn attach_child(child: &std::process::Child) -> Result<Self> {
+        let terminated = Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            let job = PlatformJob::new(terminated)?;
+            job.assign(child.as_raw_handle())?;
+            Ok(Self::new(job))
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(Self::new(PlatformJob::from_pid(child.id(), terminated)))
+        }
+    }
+
     pub fn terminate(&self) -> Result<()> {
         let mut guard = self.inner.lock().unwrap();
         if let Some(job) = guard.take() {
@@ -37,7 +53,7 @@ impl ProcessJobHandle {
         self.inner.lock().unwrap().is_some()
     }
 
-    pub(crate) fn release(&self) {
+    pub fn release(&self) {
         let _ = self.inner.lock().unwrap().take();
     }
 }

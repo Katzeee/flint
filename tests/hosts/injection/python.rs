@@ -3,25 +3,9 @@ use anyhow::Result;
 use serde_json::Value;
 use std::{
     fs,
-    path::PathBuf,
     process::{Command, Stdio},
     time::Duration,
 };
-
-/// The real interpreter executable: a venv launcher (as uv builds) is a
-/// trampoline that spawns the interpreter as a child, so injecting into the
-/// launcher finds no runtime. Real hosts embed the interpreter in-process.
-fn base_interpreter() -> Result<PathBuf> {
-    let output = Command::new(python())
-        .args([
-            "-I",
-            "-c",
-            "import sys; print(getattr(sys, '_base_executable', sys.executable))",
-        ])
-        .output()?;
-    anyhow::ensure!(output.status.success(), "cannot resolve the base interpreter");
-    Ok(PathBuf::from(String::from_utf8(output.stdout)?.trim()))
-}
 
 /// Start a target interpreter that runs `setup`, then signals readiness and
 /// sleeps. Its stderr is captured so a failed injection can be diagnosed.
@@ -30,7 +14,7 @@ fn start_target(app: &App, setup: &str) -> Result<OwnedProcess> {
     let host_temp = app.directory.join("host-temp");
     fs::create_dir_all(&host_temp)?;
     let script = format!("import sys, time\n{setup}\nopen(sys.argv[1], 'w').close()\ntime.sleep(120)\n");
-    let mut command = Command::new(base_interpreter()?);
+    let mut command = Command::new(base_python()?);
     command
         .args(["-I", "-c", &script])
         .arg(&ready)

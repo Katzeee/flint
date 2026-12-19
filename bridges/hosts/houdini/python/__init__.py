@@ -1,16 +1,20 @@
 from .. import BridgeManager
-from ..execution.capabilities import ExecutionCapabilities
-from ..execution.executor import CodeExecutor
 from ..execution.scheduling import QtMainThread
 
 
-def create_execution():
+def create_scheduler():
     import hou
     from hutil import Qt
 
     if not hou.isUIAvailable():
         raise RuntimeError("The Houdini Bridge requires an interactive session")
-    return ExecutionCapabilities(CodeExecutor({"hou": hou}), QtMainThread(Qt))
+    return QtMainThread(Qt)
+
+
+def namespace():
+    import hou
+
+    return {"hou": hou}
 
 
 def dispatch_initialization(callback):
@@ -22,4 +26,4 @@ def dispatch_initialization(callback):
     hdefereval.executeDeferred(callback)
 
 
-manager = BridgeManager("houdini", create_execution, dispatch_initialization)
+manager = BridgeManager.standard("houdini", create_scheduler, dispatch_initialization, namespace=namespace)

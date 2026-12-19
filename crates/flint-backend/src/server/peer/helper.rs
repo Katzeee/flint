@@ -1,12 +1,11 @@
 //! Helper-side (B) pinned TLS 1.3 connector, single inbound session lifecycle, and incoming RPC dispatch.
 
-use super::*;
+use super::{commands::PeerCommand, *};
 use flint_contracts::{
     protocol::{
         ExecutionOutputUpdate, Failure, FailureCode, InspectRemoteInviteResponse, JoinRemoteSessionRequest,
-        PeerAttachResponse, PeerConnectRequest, PeerExecuteResponse, PeerFocusAppResponse, PeerGetAppInfoResponse,
-        PeerHeartbeat, PeerListAppsResponse, PeerPairRequest, PeerPreflightRequest, PeerSessionInfo, PeerState,
-        PeerStateUpdate,
+        PeerConnectRequest, PeerExecuteResponse, PeerHeartbeat, PeerPairRequest, PeerPreflightRequest, PeerSessionInfo,
+        PeerState, PeerStateUpdate,
     },
     remote::{
         InvitePayload, PEER_PREAUTH_MAX_FRAME_BYTES, PEER_PREAUTH_TIMEOUT, PEER_PROTOCOL_VERSION, decode_invite,
@@ -538,39 +537,6 @@ async fn run_single_inbound_connection(
     explicit_end
 }
 
-async fn run_inbound_pid_rpc<Fut>(
-    backend: &BackendHandle,
-    conn_gen: u64,
-    cap: &str,
-    action: &str,
-    pid: u32,
-    work: Fut,
-) -> Payload
-where
-    Fut: std::future::Future<Output = std::result::Result<Payload, Failure>>,
-{
-    let auth = backend
-        .0
-        .peers
-        .store
-        .lock()
-        .unwrap()
-        .authorize_inbound(conn_gen, &[cap], true);
-    if let Err(failure) = auth {
-        return Payload::Failure(failure);
-    }
-    let res = work.await;
-    let mut store = backend.0.peers.store.lock().unwrap();
-    store.finish_inbound_op(conn_gen, res.is_ok());
-    store.record_activity(
-        action,
-        format!("pid:{pid}"),
-        if res.is_ok() { "ok" } else { "failed" },
-        format!("{action} local pid {pid}"),
-    );
-    res.unwrap_or_else(Payload::Failure)
-}
-
 async fn handle_incoming_rpc(
     backend: BackendHandle,
     channel: PeerChannel,
@@ -578,52 +544,46 @@ async fn handle_incoming_rpc(
     request_id: String,
     payload: Payload,
 ) {
-    let reply = match payload {
-        Payload::PeerListAppsRequest(req) => {
+    let payload = match PeerCommand::from_payload(payload) {
+        Ok(command) => {
+            let cap = command.required_capability();
+            let counts_as_activity = command.counts_as_activity();
+            let audit = command.audit_pid();
             let auth = backend
                 .0
                 .peers
                 .store
                 .lock()
                 .unwrap()
-                .authorize_inbound(conn_gen, &["apps"], false);
-            match auth {
-                Ok(_) => apps::list_local_node(&backend, req.host, false)
-                    .await
-                    .map(|apps| Payload::PeerListAppsResponse(PeerListAppsResponse { apps }))
-                    .unwrap_or_else(Payload::Failure),
+                .authorize_inbound(conn_gen, &[cap], counts_as_activity);
+            let reply = match auth {
+                Ok(_) => {
+                    let res = command.execute_local(&backend).await;
+                    if counts_as_activity || audit.is_some() {
+                        let mut store = backend.0.peers.store.lock().unwrap();
+                        if counts_as_activity {
+                            store.finish_inbound_op(conn_gen, res.is_ok());
+                        }
+                        if let Some((action, pid)) = audit {
+                            store.record_activity(
+                                action,
+                                format!("pid:{pid}"),
+                                if res.is_ok() { "ok" } else { "failed" },
+                                format!("{action} local pid {pid}"),
+                            );
+                        }
+                    }
+                    res.unwrap_or_else(Payload::Failure)
+                }
                 Err(failure) => Payload::Failure(failure),
-            }
-        }
-        Payload::PeerGetAppInfoRequest(req) => {
-            let (cap, action) = if req.preview {
-                ("preview", "preview")
-            } else {
-                ("apps", "info")
             };
-            run_inbound_pid_rpc(&backend, conn_gen, cap, action, req.pid, async {
-                apps::info_local(&backend, req.pid, req.preview)
-                    .await
-                    .map(|info| Payload::PeerGetAppInfoResponse(PeerGetAppInfoResponse { info: Some(info) }))
-            })
-            .await
+            let _ = channel.send_rpc(envelope(request_id, reply)).await;
+            return;
         }
-        Payload::PeerFocusAppRequest(req) => {
-            run_inbound_pid_rpc(&backend, conn_gen, "apps", "focus", req.pid, async {
-                apps::focus_local(&backend, req.pid)
-                    .await
-                    .map(|()| Payload::PeerFocusAppResponse(PeerFocusAppResponse {}))
-            })
-            .await
-        }
-        Payload::PeerAttachRequest(req) => {
-            run_inbound_pid_rpc(&backend, conn_gen, "attach", "attach", req.pid, async {
-                apps::attach_local(&backend, req.pid, req.host_kind, req.name)
-                    .await
-                    .map(|app| Payload::PeerAttachResponse(PeerAttachResponse { app: Some(app) }))
-            })
-            .await
-        }
+        Err(other) => *other,
+    };
+
+    let reply = match payload {
         Payload::PeerExecuteRequest(req) => {
             let caps: &[&str] = if req.instance_id == backend.0.shell.instance_id() {
                 &["shell", "exec"]

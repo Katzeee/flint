@@ -1,6 +1,6 @@
 //! Initiator-side (A) TLS 1.3 Peer handler on the Bridge port and A -> B multiplexed RPC forwarding.
 
-use super::*;
+use super::{commands::PeerCommand, *};
 use flint_contracts::{
     protocol::{
         App, ExecutionStatus, Failure, FailureCode, GetAppInfoResponse, HostExecuteResponse, PeerAttachRequest,
@@ -9,8 +9,8 @@ use flint_contracts::{
         PeerPreflightResponse, PeerState,
     },
     remote::{
-        PEER_LIST_APPS_TIMEOUT, PEER_PREAUTH_MAX_FRAME_BYTES, PEER_PREAUTH_TIMEOUT, PEER_PROTOCOL_VERSION,
-        constant_time_eq, generate_secret_256, hash_secret, intersect_capabilities,
+        PEER_PREAUTH_MAX_FRAME_BYTES, PEER_PREAUTH_TIMEOUT, PEER_PROTOCOL_VERSION, constant_time_eq,
+        generate_secret_256, hash_secret, intersect_capabilities,
     },
 };
 use futures_util::StreamExt;
@@ -536,21 +536,32 @@ async fn call_peer_unary(
     response
 }
 
+async fn call_peer_command(
+    backend: &BackendHandle,
+    peer_id: &str,
+    command: PeerCommand,
+) -> std::result::Result<Payload, Failure> {
+    let required_capability = command.required_capability();
+    let timeout = command.timeout(backend.0.timeout);
+    let counts_as_activity = command.counts_as_activity();
+    call_peer_unary(
+        backend,
+        peer_id,
+        required_capability,
+        command.into_payload(),
+        timeout,
+        counts_as_activity,
+    )
+    .await
+}
+
 pub(crate) async fn list_apps(
     backend: &BackendHandle,
     peer_id: &str,
     host: Option<String>,
 ) -> std::result::Result<Vec<App>, Failure> {
     let is_full_snapshot = host.is_none();
-    let payload = call_peer_unary(
-        backend,
-        peer_id,
-        "apps",
-        Payload::PeerListAppsRequest(PeerListAppsRequest { host }),
-        PEER_LIST_APPS_TIMEOUT,
-        false,
-    )
-    .await?;
+    let payload = call_peer_command(backend, peer_id, PeerCommand::ListApps(PeerListAppsRequest { host })).await?;
     let Payload::PeerListAppsResponse(resp) = payload else {
         return Err(Failure::with_message(
             FailureCode::InternalError,
@@ -574,14 +585,10 @@ pub(crate) async fn app_info(
     pid: u32,
     preview: bool,
 ) -> std::result::Result<GetAppInfoResponse, Failure> {
-    let cap = if preview { "preview" } else { "apps" };
-    let payload = call_peer_unary(
+    let payload = call_peer_command(
         backend,
         peer_id,
-        cap,
-        Payload::PeerGetAppInfoRequest(PeerGetAppInfoRequest { pid, preview }),
-        backend.0.timeout,
-        true,
+        PeerCommand::GetAppInfo(PeerGetAppInfoRequest { pid, preview }),
     )
     .await?;
     let Payload::PeerGetAppInfoResponse(resp) = payload else {
@@ -606,15 +613,7 @@ pub(crate) async fn app_info(
 }
 
 pub(crate) async fn focus_app(backend: &BackendHandle, peer_id: &str, pid: u32) -> std::result::Result<(), Failure> {
-    let payload = call_peer_unary(
-        backend,
-        peer_id,
-        "apps",
-        Payload::PeerFocusAppRequest(PeerFocusAppRequest { pid }),
-        backend.0.timeout,
-        true,
-    )
-    .await?;
+    let payload = call_peer_command(backend, peer_id, PeerCommand::FocusApp(PeerFocusAppRequest { pid })).await?;
     match payload {
         Payload::PeerFocusAppResponse(_) => Ok(()),
         _ => Err(Failure::with_message(
@@ -631,13 +630,10 @@ pub(crate) async fn attach(
     host_kind: Option<String>,
     name: Option<String>,
 ) -> std::result::Result<App, Failure> {
-    let payload = call_peer_unary(
+    let payload = call_peer_command(
         backend,
         peer_id,
-        "attach",
-        Payload::PeerAttachRequest(PeerAttachRequest { pid, host_kind, name }),
-        backend.0.timeout + Duration::from_secs(5),
-        true,
+        PeerCommand::Attach(PeerAttachRequest { pid, host_kind, name }),
     )
     .await?;
     let Payload::PeerAttachResponse(resp) = payload else {

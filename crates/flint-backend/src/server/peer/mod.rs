@@ -2,6 +2,7 @@
 //!
 //! All peer credentials and session state live strictly in memory and vanish on backend restart.
 
+mod commands;
 pub(super) mod helper;
 pub(super) mod initiator;
 pub(super) mod tls;

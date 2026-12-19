@@ -1,22 +1,19 @@
 mod attach;
 pub mod companion;
 mod discovery;
-pub mod job;
 mod layout;
-pub mod net;
+pub mod os;
 mod platform;
 mod plugin;
 pub mod runtime;
-pub mod shell;
-mod window;
 
 pub use attach::{InjectAttach, attach_outcome};
-pub use companion::{CompanionAttach, CompanionError, CompanionProcess, ControlError};
+pub use companion::{CompanionAttach, CompanionLaunch, CompanionPrepareError};
 pub use discovery::{HostCandidate, candidate, discover};
+pub use os::window::{CandidateInfo, WindowInfo, WindowPreview, allow_focus, candidate_info, focus_application};
 pub use platform::Platform;
 pub use plugin::{Attach, AttachLookupError, HostCapabilities, HostPlugin, HostRegistry, SHELL_HOST_ID};
-pub use runtime::python::{EnvError, PrepareEnvOutcome};
-pub use window::{CandidateInfo, WindowInfo, WindowPreview, allow_focus, candidate_info, focus_application};
+pub use runtime::{CompanionCommand, EnvError, HostRuntime, PrepareEnvOutcome};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {

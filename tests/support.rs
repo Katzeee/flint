@@ -42,6 +42,19 @@ pub fn python() -> PathBuf {
     assert!(path.is_file(), "Python interpreter does not exist: {}", path.display());
     path
 }
+
+/// Resolves the underlying base CPython executable behind any uv/venv trampoline.
+pub fn base_python() -> Result<PathBuf> {
+    let output = Command::new(python())
+        .args([
+            "-I",
+            "-c",
+            "import sys; print(getattr(sys, '_base_executable', sys.executable))",
+        ])
+        .output()?;
+    anyhow::ensure!(output.status.success(), "cannot resolve base Python interpreter");
+    Ok(PathBuf::from(String::from_utf8(output.stdout)?.trim()))
+}
 pub fn fixture(name: &str) -> PathBuf {
     root().join("tests/fixtures").join(name)
 }

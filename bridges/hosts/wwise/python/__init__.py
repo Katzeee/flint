@@ -6,9 +6,6 @@ import socket
 import xml.etree.ElementTree as ET
 
 from flint_bridge import BridgeManager
-from flint_bridge.execution.capabilities import ExecutionCapabilities
-from flint_bridge.execution.executor import CodeExecutor
-from flint_bridge.execution.scheduling import WorkerThread
 
 DEFAULT_WAMP_PORT = 8080
 WAAPI_URL = None
@@ -125,11 +122,4 @@ def create_manager(target_pid, listening_ports):
     bind_default_waapi_url(url)
     WAAPI_URL = url
     WWISE_PID = target_pid
-
-    def create_execution():
-        return ExecutionCapabilities(CodeExecutor(), WorkerThread())
-
-    def dispatch_initialization(callback):
-        callback()
-
-    return BridgeManager("wwise", create_execution, dispatch_initialization)
+    return BridgeManager.standard("wwise")

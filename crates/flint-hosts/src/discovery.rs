@@ -65,7 +65,7 @@ pub fn discover(registry: &HostRegistry) -> Vec<HostCandidate> {
         .map(|(pid, host)| HostCandidate {
             pid,
             host: host.id().to_owned(),
-            attachable: host.is_attachable(),
+            attachable: host.capabilities().attachable,
             executable: executable_of(&system, pid),
         })
         .collect()
@@ -88,7 +88,7 @@ pub fn candidate(registry: &HostRegistry, pid: u32) -> Option<HostCandidate> {
     Some(HostCandidate {
         pid,
         host: host.id().to_owned(),
-        attachable: host.is_attachable(),
+        attachable: host.capabilities().attachable,
         executable: executable_of(&system, pid),
     })
 }

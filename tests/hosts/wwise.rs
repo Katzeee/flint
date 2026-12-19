@@ -4,22 +4,10 @@ use serde_json::Value;
 use std::{
     env, fs,
     net::TcpStream,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
-
-fn base_python() -> Result<PathBuf> {
-    let output = Command::new(python())
-        .args([
-            "-I",
-            "-c",
-            "import sys; print(getattr(sys, '_base_executable', sys.executable))",
-        ])
-        .output()?;
-    anyhow::ensure!(output.status.success(), "cannot resolve base Python interpreter");
-    Ok(PathBuf::from(String::from_utf8(output.stdout)?.trim()))
-}
 
 fn call_wwise(app: &App, py: &Path, name: &str, args: &[&str], expected: i32, timeout: Duration) -> Result<Value> {
     let mut cmd = app.command(name);

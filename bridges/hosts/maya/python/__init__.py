@@ -1,7 +1,4 @@
 from .. import BridgeManager
-from ..execution.executor import CodeExecutor
-from ..execution.capabilities import ExecutionCapabilities
-
 from ..execution.scheduling import QtMainThread
 from ..qt import resolve_qt
 
@@ -20,8 +17,4 @@ def dispatch_initialization(callback):
     maya.utils.executeDeferred(callback)
 
 
-def create_execution():
-    return ExecutionCapabilities(CodeExecutor(), create_scheduler())
-
-
-manager = BridgeManager("maya", create_execution, dispatch_initialization)
+manager = BridgeManager.standard("maya", create_scheduler, dispatch_initialization)

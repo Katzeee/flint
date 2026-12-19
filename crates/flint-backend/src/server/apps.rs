@@ -1,11 +1,11 @@
 //! Host applications: registrations joined with the host candidates discovered on this machine by instance ID.
-use super::*;
+use super::{companion::CompanionProcess, *};
 use flint_contracts::{
     host_settings::HostSettings,
     instance::{TargetProcess, id_for_process},
     remote::{LOCAL_NODE_ID, NodeTarget, parse_node_target},
 };
-use flint_hosts::{Attach, AttachLookupError, CompanionProcess, HostCandidate, HostError, HostRegistry, WindowPreview};
+use flint_hosts::{Attach, AttachLookupError, HostCandidate, HostError, HostRegistry, WindowPreview};
 use std::path::PathBuf;
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Failure> {
@@ -284,6 +284,9 @@ async fn confirm_attach(
         };
 
         if accepted {
+            // Confirming on `(instance_id, name)` relies on `name` being the only HostSettings
+            // field that changes across attaches to one backend lifetime (endpoint is fixed per
+            // backend process, and identical-settings re-attach is a no-op once accepted).
             if let Some(app) = backend.registered().into_iter().find(|app| {
                 app.instance_id == target.instance_id
                     && app.registration.as_ref().is_some_and(|reg| reg.name == expected_name)
@@ -293,8 +296,20 @@ async fn confirm_attach(
         }
 
         if tokio::time::Instant::now() >= deadline {
-            if let PendingAttach::Inject { report_path, .. } = &pending {
-                let _ = std::fs::remove_file(report_path);
+            match &pending {
+                PendingAttach::Inject { report_path, .. } => {
+                    let _ = std::fs::remove_file(report_path);
+                }
+                PendingAttach::Companion { .. } => {
+                    // Reclaim an unregistered Companion if startup/reconfiguration timed out.
+                    if !backend
+                        .registered()
+                        .iter()
+                        .any(|app| app.instance_id == target.instance_id)
+                    {
+                        backend.0.companions.evict(&target.instance_id);
+                    }
+                }
             }
             return Err(Failure::new(FailureCode::AttachTimeout));
         }
