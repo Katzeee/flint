@@ -424,10 +424,16 @@ pub struct ExecuteResponse {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
     /// Resolved workflow ID that owns this execution record.
-    ///
-    /// Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
     #[prost(string, tag = "6")]
     pub workflow_id: ::prost::alloc::string::String,
+    /// Present when execution finishes before the response returns; omitted on -d or timeout RUNNING responses.
+    #[prost(string, optional, tag = "7")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stdout: ::core::option::Option<::prost::alloc::string::String>,
+    /// Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
+    #[prost(string, optional, tag = "8")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stderr: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// Timestamps preserve the workflow's ISO 8601 text representation.
 #[derive(serde::Serialize, serde::Deserialize)]

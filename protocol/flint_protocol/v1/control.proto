@@ -150,6 +150,9 @@ message ExecuteResponse {
   bool timed_out = 5;
   // Resolved workflow ID that owns this execution record.
   string workflow_id = 6;
+  // Present when execution finishes before the response returns; omitted on -d or timeout RUNNING responses.
+  optional string stdout = 7;
+  optional string stderr = 8;
   // Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
 }
 

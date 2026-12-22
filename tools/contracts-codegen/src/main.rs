@@ -154,6 +154,8 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
             );
     }
     for optional in [
+        "ExecuteResponse.stdout",
+        "ExecuteResponse.stderr",
         "ExecuteResponse.traceback",
         "ExecuteResponse.error",
         "Execution.code",

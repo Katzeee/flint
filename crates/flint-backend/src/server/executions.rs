@@ -23,6 +23,8 @@ impl SubmittedExecution {
             workflow_id: self.workflow_id.clone(),
             execution_id: self.execution_id.clone(),
             status: ExecutionStatus::Running as i32,
+            stdout: None,
+            stderr: None,
             traceback: None,
             error: None,
             timed_out,
@@ -135,12 +137,15 @@ impl ExecutionSink {
                     entry.finished_at = Some(now());
                     entry.traceback = response.traceback.clone();
                     entry.error = response.error.clone();
+                    (entry.stdout.clone(), entry.stderr.clone())
                 });
                 let response = match persisted {
-                    Ok(()) => ExecuteResponse {
+                    Ok((stdout, stderr)) => ExecuteResponse {
                         workflow_id: workflow,
                         execution_id: execution,
                         status: response.status,
+                        stdout: Some(stdout),
+                        stderr: Some(stderr),
                         traceback: response.traceback,
                         error: response.error,
                         timed_out: false,
@@ -149,6 +154,8 @@ impl ExecutionSink {
                         workflow_id: workflow,
                         execution_id: execution,
                         status: ExecutionStatus::Failed as i32,
+                        stdout: None,
+                        stderr: None,
                         traceback: None,
                         error: Some(Failure::caused_by(FailureCode::ResultPersistenceFailed, &error)),
                         timed_out: false,

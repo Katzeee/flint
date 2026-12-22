@@ -92,12 +92,12 @@ export type ExecuteResponse_Deserialize = {
 	error: Failure | null,
 	/**  True when timeout_ms elapsed while the execution remained RUNNING on the host. */
 	timed_out?: boolean,
-	/**
-	 *  Resolved workflow ID that owns this execution record.
-	 * 
-	 *  Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
-	 */
+	/**  Resolved workflow ID that owns this execution record. */
 	workflow_id: string,
+	/**  Present when execution finishes before the response returns; omitted on -d or timeout RUNNING responses. */
+	stdout: string | null,
+	/**  Planned future field numbers 20..25: execution diagnostics / UI blocking hints. */
+	stderr: string | null,
 };
 
 export type ExecuteResponse_Serialize = {
@@ -107,12 +107,12 @@ export type ExecuteResponse_Serialize = {
 	error?: Failure | null,
 	/**  True when timeout_ms elapsed while the execution remained RUNNING on the host. */
 	timed_out?: boolean,
-	/**
-	 *  Resolved workflow ID that owns this execution record.
-	 * 
-	 *  Planned future field numbers 20..25: execution diagnostics / UI blocking hints.
-	 */
+	/**  Resolved workflow ID that owns this execution record. */
 	workflow_id: string,
+	/**  Present when execution finishes before the response returns; omitted on -d or timeout RUNNING responses. */
+	stdout?: string | null,
+	/**  Planned future field numbers 20..25: execution diagnostics / UI blocking hints. */
+	stderr?: string | null,
 };
 
 /**  Timestamps preserve the workflow's ISO 8601 text representation. */

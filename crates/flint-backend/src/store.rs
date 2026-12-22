@@ -236,7 +236,12 @@ impl Store {
         self.write(&self.path(&resolved_id)?, &workflow)?;
         Ok((resolved_id, execution_id))
     }
-    pub fn update(&self, workflow_id: &str, execution_id: &str, change: impl FnOnce(&mut Execution)) -> Result<()> {
+    pub fn update<T>(
+        &self,
+        workflow_id: &str,
+        execution_id: &str,
+        change: impl FnOnce(&mut Execution) -> T,
+    ) -> Result<T> {
         let _guard = self.gate.lock().unwrap();
         let mut workflow = self.load(workflow_id)?;
         let entry = workflow
@@ -244,9 +249,10 @@ impl Store {
             .iter_mut()
             .find(|e| e.execution_id == execution_id)
             .ok_or_else(|| missing_execution(workflow_id, execution_id))?;
-        change(entry);
+        let value = change(entry);
         entry.updated_at = Some(now());
-        self.write(&self.path(workflow_id)?, &workflow)
+        self.write(&self.path(workflow_id)?, &workflow)?;
+        Ok(value)
     }
     pub fn execution(&self, workflow_id: &str, execution_id: &str) -> Result<Execution> {
         self.load(workflow_id)?
