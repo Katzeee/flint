@@ -1,6 +1,6 @@
 use crate::application::{
-    self, Application, ExecuteRequest, ExecutionStatus, ExecutionView, Failure, FailureCode, PrepareEnvOutcome, Result,
-    StartWorkflowRequest,
+    self, Application, DEFAULT_WORKFLOW_ID, ExecuteRequest, ExecutionStatus, ExecutionView, Failure, FailureCode,
+    PrepareEnvOutcome, Result, StartWorkflowRequest,
 };
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
@@ -32,21 +32,18 @@ enum Command {
         #[command(subcommand)]
         command: Option<AppCommand>,
     },
-    Workflow {
-        #[arg(long)]
-        name: String,
-        #[arg(long, default_value = "")]
-        description: String,
+    /// List workflows, or create and inspect workflow records.
+    Workflows {
+        #[command(subcommand)]
+        command: Option<WorkflowCommand>,
     },
-    /// Execute code in a connected instance and wait for completion.
-    Exec(Execute),
-    Execution {
-        #[arg(long)]
-        workflow_id: String,
-        #[arg(long)]
-        execution_id: String,
-        #[arg(long, default_value="summary", value_parser=["summary", "full"])]
-        view: String,
+    /// Execute code in a connected instance, or query a recorded execution.
+    #[command(subcommand_negates_reqs = true)]
+    Exec {
+        #[command(flatten)]
+        execute: Execute,
+        #[command(subcommand)]
+        command: Option<ExecCommand>,
     },
     Bridge {
         #[command(subcommand)]
@@ -190,6 +187,39 @@ async fn running_application() -> Result<Application> {
     application.start_backend().await?;
     Ok(application)
 }
+#[derive(Subcommand)]
+enum WorkflowCommand {
+    /// Create a new workflow.
+    Create {
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "")]
+        description: String,
+    },
+    /// Show a workflow and its executions.
+    Get {
+        #[arg(long)]
+        workflow_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ExecCommand {
+    /// Query a recorded execution by workflow and execution ID.
+    Get {
+        #[arg(
+            long,
+            default_value = DEFAULT_WORKFLOW_ID,
+            help = "Workflow ID (defaults to the built-in Quick Run workflow)"
+        )]
+        workflow_id: String,
+        #[arg(long)]
+        execution_id: String,
+        #[arg(long, default_value = "summary", value_parser = ["summary", "full"])]
+        view: String,
+    },
+}
+
 #[derive(Args)]
 #[command(
     group(clap::ArgGroup::new("source").required(true).args(["code", "stdin", "file"])),
@@ -207,8 +237,8 @@ print(message)
   before piping Unicode code."#
 )]
 struct Execute {
-    #[arg(long, allow_hyphen_values = true)]
-    instance_id: String,
+    #[arg(long, required = true, allow_hyphen_values = true)]
+    instance_id: Option<String>,
     #[arg(
         long,
         default_value = "",
@@ -242,6 +272,20 @@ struct Execute {
     stdin: bool,
     #[arg(long, help = "Read code from a script file and include its filename")]
     file: Option<PathBuf>,
+}
+
+impl Execute {
+    fn has_any_arg(&self) -> bool {
+        self.instance_id.is_some()
+            || !self.workflow_id.is_empty()
+            || !self.name.is_empty()
+            || self.node.is_some()
+            || self.detach
+            || self.timeout.is_some()
+            || self.code.is_some()
+            || self.stdin
+            || self.file.is_some()
+    }
 }
 
 fn parse_positive_duration_ms(raw: &str) -> std::result::Result<u64, String> {
@@ -283,7 +327,11 @@ enum Output {
         apps: Vec<application::App>,
     },
     App(application::App),
+    Workflows {
+        workflows: Vec<application::WorkflowSummary>,
+    },
     Workflow(application::StartWorkflowResponse),
+    WorkflowDetails(application::Workflow),
     Executed(application::ExecuteResponse),
     Execution(application::Execution),
     Exported(application::ExportResult),
@@ -404,37 +452,50 @@ fn run_command(command: Command) -> Result<Option<Output>> {
     {
         invite_text = Some(read_invite_input(input)?);
     }
-    let execute = if let Command::Exec(ref e) = command {
-        let (code, filename) = if let Some(path) = &e.file {
-            let path = path
-                .canonicalize()
-                .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
-            (
-                std::fs::read_to_string(&path)
-                    .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?,
-                Some(path.display().to_string()),
-            )
-        } else if e.stdin {
-            let mut code = String::new();
-            std::io::stdin()
-                .read_to_string(&mut code)
-                .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
-            (code, None)
-        } else {
-            (e.code.clone().unwrap(), None)
-        };
-        Some(ExecuteRequest {
-            instance_id: e.instance_id.clone(),
-            workflow_id: e.workflow_id.clone(),
-            name: e.name.clone(),
-            code,
-            filename,
-            detach: e.detach,
-            timeout_ms: e.timeout,
-            node_id: e.node.clone(),
-        })
-    } else {
-        None
+    let execute = match &command {
+        Command::Exec {
+            execute: e,
+            command: None,
+        } => {
+            let (code, filename) = if let Some(path) = &e.file {
+                let path = path
+                    .canonicalize()
+                    .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
+                (
+                    std::fs::read_to_string(&path)
+                        .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?,
+                    Some(path.display().to_string()),
+                )
+            } else if e.stdin {
+                let mut code = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut code)
+                    .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
+                (code, None)
+            } else {
+                (e.code.clone().unwrap(), None)
+            };
+            Some(ExecuteRequest {
+                instance_id: e.instance_id.clone().expect("instance_id is required by clap"),
+                workflow_id: e.workflow_id.clone(),
+                name: e.name.clone(),
+                code,
+                filename,
+                detach: e.detach,
+                timeout_ms: e.timeout,
+                node_id: e.node.clone(),
+            })
+        }
+        Command::Exec {
+            execute: e,
+            command: Some(_),
+        } if e.has_any_arg() => {
+            return Err(Failure::with_message(
+                FailureCode::InvalidArguments,
+                "execution options cannot be combined with an `exec` subcommand",
+            ));
+        }
+        _ => None,
     };
     let runtime =
         tokio::runtime::Runtime::new().map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
@@ -476,20 +537,32 @@ async fn dispatch(command: Command, execute: Option<ExecuteRequest>, invite_text
             running_application().await?.focus_app(pid, node).await?;
             Output::Focused { pid, focused: true }
         }
-        Command::Workflow { name, description } => Output::Workflow(
+        Command::Workflows { command: None } => Output::Workflows {
+            workflows: running_application().await?.workflows().await?,
+        },
+        Command::Workflows {
+            command: Some(WorkflowCommand::Create { name, description }),
+        } => Output::Workflow(
             running_application()
                 .await?
                 .create_workflow(StartWorkflowRequest { name, description })
                 .await?,
         ),
-        Command::Exec(_) => {
+        Command::Workflows {
+            command: Some(WorkflowCommand::Get { workflow_id }),
+        } => Output::WorkflowDetails(running_application().await?.workflow(workflow_id).await?),
+        Command::Exec { command: None, .. } => {
             let request = execute.expect("exec input is read before dispatch");
             Output::Executed(running_application().await?.execute(request).await?)
         }
-        Command::Execution {
-            workflow_id,
-            execution_id,
-            view,
+        Command::Exec {
+            command:
+                Some(ExecCommand::Get {
+                    workflow_id,
+                    execution_id,
+                    view,
+                }),
+            ..
         } => {
             let view = if view == "full" {
                 ExecutionView::Full

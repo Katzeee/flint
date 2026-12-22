@@ -149,7 +149,8 @@ fn a_lost_connection_does_not_replay_running_code() -> Result<()> {
     host.drop_execution_connection()?;
     wait_until(Duration::from_secs(10), || {
         let output = run(
-            app.command("execution").args([
+            app.command("exec").args([
+                "get",
                 "--workflow-id",
                 &workflow,
                 "--execution-id",

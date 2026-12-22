@@ -63,16 +63,18 @@ The desktop and the CLI share the backend's application discovery, inspection, a
 Find a ready application with `flint apps`, create a workflow, and use the returned identifiers to submit code:
 
 ```text
-flint workflow --name "My task" --json
+flint workflows create --name "My task" --json
 flint exec --instance-id <instance-id> --workflow-id <workflow-id> --code "print(1 + 1)" --json
-flint execution --workflow-id <workflow-id> --execution-id 0001 --view full --json
+flint exec get --workflow-id <workflow-id> --execution-id 0001 --view full --json
+flint workflows --json
+flint workflows get --workflow-id <workflow-id> --json
 ```
 
 Submit code understood by the selected instance; the example above uses Python. For input selection and PowerShell multiline examples, see `flint exec --help`.
 
 Reuse a workflow ID to group related executions. Omitting `--workflow-id` on `flint exec` appends to the built-in `default` (`Quick Run`) workflow, which is created lazily on first use and shared with desktop Quick Run.
 
-`exec` waits for completion by default and includes `stdout` and `stderr` in its response once finished (including when finishing within `--timeout`). With `-d` / `--detach`, it returns `RUNNING` after submission; exit code 0 means the backend accepted the task. With `--timeout <duration>` (mutually exclusive with `-d`, must be `> 0`), it waits up to that bound and returns `RUNNING` with `"timed_out": true` and exit code `124` without terminating host execution. Query the execution with `flint execution` to inspect async or timed-out runs, or pass `--view full` to include source code.
+`exec` waits for completion by default and includes `stdout` and `stderr` in its response once finished (including when finishing within `--timeout`). With `-d` / `--detach`, it returns `RUNNING` after submission; exit code 0 means the backend accepted the task. With `--timeout <duration>` (mutually exclusive with `-d`, must be `> 0`), it waits up to that bound and returns `RUNNING` with `"timed_out": true` and exit code `124` without terminating host execution. Query an execution with `flint exec get` (`--workflow-id` defaults to `default`) to inspect async or timed-out runs, or pass `--view full` to include source code.
 
 ## Built-in Node shell & LAN remote assistance
 

@@ -66,7 +66,7 @@ fn long_work_streams_output_and_refuses_shutdown_and_overlap() -> Result<()> {
 fn execution_lookup_distinguishes_missing_records_from_storage_failures() -> Result<()> {
     let app = App::new();
     app.call("start", &[], 0)?;
-    let lookup = |workflow: &str| app.call("execution", &["--workflow-id", workflow, "--execution-id", "0001"], 1);
+    let lookup = |workflow: &str| app.call("exec", &["get", "--workflow-id", workflow, "--execution-id", "0001"], 1);
     assert_eq!(lookup("missing")?["error"]["code"], "workflow_not_found");
     let workflow = app.workflow("empty")?;
     assert_eq!(lookup(&workflow)?["error"]["code"], "execution_not_found");

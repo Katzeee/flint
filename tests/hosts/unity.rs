@@ -65,8 +65,15 @@ pub fn unity_execution(app: &App, instance: &str, workflow: &str, code: &str) ->
     let mut detail = None;
     wait_until(Duration::from_secs(60), || {
         let response = run(
-            app.command("execution")
-                .args(["--workflow-id", workflow, "--execution-id", execution, "--view", "full"]),
+            app.command("exec").args([
+                "get",
+                "--workflow-id",
+                workflow,
+                "--execution-id",
+                execution,
+                "--view",
+                "full",
+            ]),
             Duration::from_secs(15),
             None,
         )?;

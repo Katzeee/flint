@@ -21,8 +21,8 @@ pub use bridge::ExportResult;
 pub use control::{BackendStopped, Snapshot};
 use flint_contracts::config::Config;
 pub use flint_contracts::protocol::{
-    App, CreateRemoteInviteResponse, ExecuteRequest, ExecuteResponse, Execution, ExecutionStatus, ExecutionView,
-    Failure, FailureCode, GetAppInfoResponse, InspectRemoteInviteResponse, ListPeersResponse, NodeInfo,
+    App, CreateRemoteInviteResponse, DEFAULT_WORKFLOW_ID, ExecuteRequest, ExecuteResponse, Execution, ExecutionStatus,
+    ExecutionView, Failure, FailureCode, GetAppInfoResponse, InspectRemoteInviteResponse, ListPeersResponse, NodeInfo,
     PeerSessionInfo, PeerState, PingResponse, RemoteActivityEntry, StartWorkflowRequest, StartWorkflowResponse,
     Workflow, WorkflowSummary,
 };

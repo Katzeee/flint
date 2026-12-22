@@ -215,7 +215,7 @@ impl App {
         Ok(self.directory.join(written["path"].as_str().unwrap()))
     }
     pub fn workflow(&self, name: &str) -> Result<String> {
-        Ok(self.call("workflow", &["--name", name], 0)?["workflow_id"]
+        Ok(self.call("workflows", &["create", "--name", name], 0)?["workflow_id"]
             .as_str()
             .unwrap()
             .into())
@@ -229,8 +229,9 @@ impl App {
     }
     pub fn details(&self, workflow: &str, execution: &Value, expected: i32) -> Result<Value> {
         self.call(
-            "execution",
+            "exec",
             &[
+                "get",
                 "--workflow-id",
                 workflow,
                 "--execution-id",
