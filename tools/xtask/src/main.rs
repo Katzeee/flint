@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 
 #[path = "../../npm.rs"]
 mod npm;
+mod runtimes;
 mod setup;
 
 struct Suite {
@@ -308,7 +309,7 @@ fn execute(directory: &Path, program: &str, args: &[&str], envs: &[(&str, &OsStr
 fn usage() -> String {
     let names: Vec<_> = SUITES.iter().map(|suite| suite.name).collect();
     format!(
-        "Usage: cargo xtask setup\n       cargo codegen [--check]\n       cargo xtask test [{}]...\n       cargo xtask check [rust|gui|python|csharp|hooks]...\nSetup prepares repository dependencies and installs Git hooks.\nWithout suite names, test runs every default suite.",
+        "Usage: cargo xtask setup\n       cargo codegen [--check]\n       cargo xtask test [{}]...\n       cargo xtask check [rust|gui|python|csharp|hooks]...\n       cargo xtask bundle-runtimes [output-dir]\nSetup prepares repository dependencies and installs Git hooks.\nWithout suite names, test runs every default suite.",
         names.join("|")
     )
 }
@@ -340,6 +341,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         Some((command, args)) if command == "codegen" => codegen(&root, args),
         Some((command, names)) if command == "test" => test(&root, names),
         Some((command, names)) if command == "check" => check(&root, names),
+        Some((command, args)) if command == "bundle-runtimes" => runtimes::bundle(&root, args),
         Some((command, args)) if command == "setup" && args.is_empty() => setup::run(&root),
         _ => Err(anyhow::anyhow!(usage())),
     }

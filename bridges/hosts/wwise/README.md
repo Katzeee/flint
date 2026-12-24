@@ -4,6 +4,8 @@ Flint attaches to a running `Wwise.exe` (or headless `WwiseConsole.exe waapi-ser
 
 ## Prepare & Attach
 
+Flint resolves Python for Companion hosts in order: `FLINT_PYTHON` → bundled/managed runtime (`runtimes/python/` next to `flint.exe` or in Flint's local data directory) → system Python 3.9+.
+
 Prepare the isolated `waapi-client` environment once on the target workstation:
 
 ```text

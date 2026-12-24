@@ -103,10 +103,9 @@ fn probe_python(candidate: &Path) -> Option<ResolvedPython> {
     })
 }
 
-fn managed_python_candidates(state: &StateDir) -> Vec<PathBuf> {
-    let root = state.python_runtimes();
-    let Ok(entries) = fs::read_dir(&root) else {
-        return Vec::new();
+fn scan_python_root(root: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
     };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
@@ -116,7 +115,6 @@ fn managed_python_candidates(state: &StateDir) -> Vec<PathBuf> {
     // Prefer higher lexicographical versions first (e.g. 3.12 over 3.11).
     dirs.sort();
     dirs.reverse();
-    let mut found = Vec::new();
     for dir in dirs {
         #[cfg(windows)]
         {
@@ -137,6 +135,20 @@ fn managed_python_candidates(state: &StateDir) -> Vec<PathBuf> {
             }
         }
     }
+}
+
+fn bundled_python_runtimes_dir() -> Option<PathBuf> {
+    env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("runtimes").join("python")))
+}
+
+fn managed_python_candidates(state: &StateDir) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if let Some(bundled) = bundled_python_runtimes_dir() {
+        scan_python_root(&bundled, &mut found);
+    }
+    scan_python_root(&state.python_runtimes(), &mut found);
     found
 }
 
@@ -180,7 +192,7 @@ fn system_python_candidates() -> Vec<PathBuf> {
 }
 
 /// Resolves the base Python 3.9+ interpreter in priority order:
-/// `FLINT_PYTHON` -> managed runtimes in `state_dir/runtimes/python/` -> verified system Python.
+/// `FLINT_PYTHON` -> bundled/managed runtimes (`<exe_dir>/runtimes/python/`, `state_dir/runtimes/python/`) -> verified system Python.
 pub fn resolve_base_python(state: &StateDir) -> Result<ResolvedPython> {
     if let Some(explicit) = env::var_os("FLINT_PYTHON").filter(|v| !v.is_empty()) {
         let path = PathBuf::from(&explicit);
@@ -202,7 +214,7 @@ pub fn resolve_base_python(state: &StateDir) -> Result<ResolvedPython> {
         }
     }
     bail!(
-        "no Python 3.{MIN_PYTHON_MINOR}+ runtime found; install Python 3.{MIN_PYTHON_MINOR}+, place a standalone runtime in {}, or set FLINT_PYTHON",
+        "no Python 3.{MIN_PYTHON_MINOR}+ runtime found; install Python 3.{MIN_PYTHON_MINOR}+, place a standalone runtime in runtimes/python next to flint or in {}, or set FLINT_PYTHON",
         state.python_runtimes().display()
     )
 }

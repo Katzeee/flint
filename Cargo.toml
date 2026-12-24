@@ -15,6 +15,13 @@ linux-x86_64 = "5871398dfd6ac954a6adebf41f1ae3a4de915a36a6ab2fd3e8f2c00d45b50dec
 linux-aarch_64 = "83ac000ff540e242b6a2ff221a3ac88d2d8e55443801b7a28e9697e5f40e8937"
 osx-universal_binary = "db05abb05879b66bd1a8388dc8464e3980f69dd2065c9371024f2feccdae8eee"
 
+[workspace.metadata.tools.python_standalone]
+version = "3.12.16"
+release = "20261215"
+
+[workspace.metadata.tools.python_standalone.sha256]
+x86_64-pc-windows-msvc = "b5bd28026facbca690b9bd546d98e638a1fa9351298de0896f0d31073c4e7a81"
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"

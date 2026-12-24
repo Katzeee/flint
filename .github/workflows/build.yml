@@ -25,6 +25,8 @@ jobs:
         run: cargo xtask setup
       - name: Build directly from source
         run: cargo build --locked --package flint --release
+      - name: Bundle managed runtimes
+        run: cargo xtask bundle-runtimes target/release/runtimes
       - name: Export Python Bridge
         run: target/release/flint.exe bridge export python --output target/release/flint-python.zip
       - name: Export C# Bridge
@@ -42,6 +44,7 @@ jobs:
           name: flint-windows-x64
           path: |
             target/release/flint.exe
+            target/release/runtimes
             target/release/flint-python.zip
             target/release/flint-dotnet.zip
             target/release/flint-unity.tgz
