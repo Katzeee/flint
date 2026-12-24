@@ -36,6 +36,15 @@ namespace Flint.Bridge
         public string InstanceId { get { lock (gate) return bridge?.InstanceId; } }
         public string NativeLibrary { get { lock (gate) return library; } }
 
+        public string ResolveRuntime(string kind)
+        {
+            lock (gate)
+            {
+                if (bridge == null) throw new InvalidOperationException("No Bridge has been started");
+                return bridge.ResolveRuntime(kind);
+            }
+        }
+
         public HostSettings Settings
         {
             get

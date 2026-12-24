@@ -1,7 +1,6 @@
 using System.Reflection;
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
+using Flint.Bridge;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -13,7 +12,7 @@ if (string.IsNullOrWhiteSpace(input))
     return 2;
 }
 
-var request = JsonSerializer.Deserialize<CompileRequest>(input, JsonConfig.Options);
+var request = CsharpCompilerJson.ReadUtf8<CsharpCompileRequest>(input);
 if (request is null)
 {
     Console.Error.WriteLine("invalid compile request");
@@ -76,41 +75,26 @@ var diagnostics = emit.Diagnostics
     .Select(d =>
     {
         var span = d.Location.GetLineSpan();
-        return new CompileDiagnostic(
-            span.Path,
-            span.StartLinePosition.Line + 1,
-            span.StartLinePosition.Character + 1,
-            d.Id,
-            d.GetMessage());
+        return new CsharpCompileDiagnostic
+        {
+            File = span.Path,
+            Line = span.StartLinePosition.Line + 1,
+            Column = span.StartLinePosition.Character + 1,
+            Id = d.Id,
+            Message = d.GetMessage(),
+        };
     })
     .ToArray();
 
-var response = emit.Success
-    ? new CompileResponse(true, Convert.ToBase64String(peStream.ToArray()), Array.Empty<CompileDiagnostic>())
-    : new CompileResponse(false, null, diagnostics);
+var response = new CsharpCompileResponse
+{
+    Ok = emit.Success,
+    AssemblyBase64 = emit.Success ? Convert.ToBase64String(peStream.ToArray()) : null,
+    Diagnostics = emit.Success ? Array.Empty<CsharpCompileDiagnostic>() : diagnostics,
+};
 
-using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
-stdout.Write(JsonSerializer.Serialize(response, JsonConfig.Options));
+var output = CsharpCompilerJson.WriteUtf8(response);
+using var stdout = Console.OpenStandardOutput();
+stdout.Write(output, 0, output.Length);
 stdout.Flush();
 return 0;
-
-internal static class JsonConfig
-{
-    internal static readonly JsonSerializerOptions Options = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    };
-}
-
-internal sealed record CompileRequest(
-    string? Code,
-    string? Filename,
-    string? AssemblyName,
-    string[]? References,
-    string[]? Defines);
-
-internal sealed record CompileDiagnostic(string File, int Line, int Column, string Id, string Message);
-
-internal sealed record CompileResponse(bool Ok, string? AssemblyBase64, CompileDiagnostic[] Diagnostics);

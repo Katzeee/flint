@@ -24,6 +24,7 @@ enum Command {
     /// List host applications: connected instances and processes on available nodes.
     ///
     /// Process operations (attach, info, focus) take an application's pid (and optional --node); exec takes its instance_id.
+    #[command(args_conflicts_with_subcommands = true)]
     Apps {
         #[arg(long, help = "Only list applications of this host kind")]
         host: Option<String>,
@@ -38,7 +39,7 @@ enum Command {
         command: Option<WorkflowCommand>,
     },
     /// Execute code in a connected instance, or query a recorded execution.
-    #[command(subcommand_negates_reqs = true)]
+    #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
     Exec {
         #[command(flatten)]
         execute: Execute,
@@ -274,20 +275,6 @@ struct Execute {
     file: Option<PathBuf>,
 }
 
-impl Execute {
-    fn has_any_arg(&self) -> bool {
-        self.instance_id.is_some()
-            || !self.workflow_id.is_empty()
-            || !self.name.is_empty()
-            || self.node.is_some()
-            || self.detach
-            || self.timeout.is_some()
-            || self.code.is_some()
-            || self.stdin
-            || self.file.is_some()
-    }
-}
-
 fn parse_positive_duration_ms(raw: &str) -> std::result::Result<u64, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -452,50 +439,41 @@ fn run_command(command: Command) -> Result<Option<Output>> {
     {
         invite_text = Some(read_invite_input(input)?);
     }
-    let execute = match &command {
-        Command::Exec {
-            execute: e,
-            command: None,
-        } => {
-            let (code, filename) = if let Some(path) = &e.file {
-                let path = path
-                    .canonicalize()
-                    .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
-                (
-                    std::fs::read_to_string(&path)
-                        .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?,
-                    Some(path.display().to_string()),
-                )
-            } else if e.stdin {
-                let mut code = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut code)
-                    .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
-                (code, None)
-            } else {
-                (e.code.clone().unwrap(), None)
-            };
-            Some(ExecuteRequest {
-                instance_id: e.instance_id.clone().expect("instance_id is required by clap"),
-                workflow_id: e.workflow_id.clone(),
-                name: e.name.clone(),
-                code,
-                filename,
-                detach: e.detach,
-                timeout_ms: e.timeout,
-                node_id: e.node.clone(),
-            })
-        }
-        Command::Exec {
-            execute: e,
-            command: Some(_),
-        } if e.has_any_arg() => {
-            return Err(Failure::with_message(
-                FailureCode::InvalidArguments,
-                "execution options cannot be combined with an `exec` subcommand",
-            ));
-        }
-        _ => None,
+    let execute = if let Command::Exec {
+        execute: ref e,
+        command: None,
+    } = command
+    {
+        let (code, filename) = if let Some(path) = &e.file {
+            let path = path
+                .canonicalize()
+                .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
+            (
+                std::fs::read_to_string(&path)
+                    .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?,
+                Some(path.display().to_string()),
+            )
+        } else if e.stdin {
+            let mut code = String::new();
+            std::io::stdin()
+                .read_to_string(&mut code)
+                .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
+            (code, None)
+        } else {
+            (e.code.clone().unwrap(), None)
+        };
+        Some(ExecuteRequest {
+            instance_id: e.instance_id.clone().expect("instance_id is required by clap"),
+            workflow_id: e.workflow_id.clone(),
+            name: e.name.clone(),
+            code,
+            filename,
+            detach: e.detach,
+            timeout_ms: e.timeout,
+            node_id: e.node.clone(),
+        })
+    } else {
+        None
     };
     let runtime =
         tokio::runtime::Runtime::new().map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;

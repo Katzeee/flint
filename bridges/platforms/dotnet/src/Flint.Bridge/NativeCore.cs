@@ -68,6 +68,8 @@ namespace Flint.Bridge
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate uint ApplySettingsFn(IntPtr handle, IntPtr settings);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate IntPtr ResolveRuntimeFn(IntPtr kind, out IntPtr errorMessage);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void StringFreeFn(IntPtr value);
 
         private IntPtr _module;
@@ -82,6 +84,7 @@ namespace Flint.Bridge
         private readonly StatusFn _reconnect;
         private readonly ApplySettingsFn _applySettings;
         private readonly HandleFn _destroy;
+        private readonly ResolveRuntimeFn _resolveRuntime;
         private readonly StringFreeFn _stringFree;
 
         public NativeCore(string libraryPath, string configJson, ExecutionCapabilities capabilities)
@@ -98,7 +101,7 @@ namespace Flint.Bridge
             }
             try
             {
-                if (Function<AbiVersionFn>("flint_bridge_abi_version")() != 1)
+                if (Function<AbiVersionFn>("flint_bridge_abi_version")() != 2)
                     throw new BridgeCreationException(BridgeCreationErrorKind.AbiMismatch, "Unsupported native Bridge ABI");
                 _create = Function<CreateFn>("flint_bridge_create");
                 _stop = Function<StatusFn>("flint_bridge_stop");
@@ -110,6 +113,7 @@ namespace Flint.Bridge
                 _reconnect = Function<StatusFn>("flint_bridge_reconnect");
                 _applySettings = Function<ApplySettingsFn>("flint_bridge_apply_settings");
                 _destroy = Function<HandleFn>("flint_bridge_destroy");
+                _resolveRuntime = Function<ResolveRuntimeFn>("flint_bridge_resolve_runtime");
                 _stringFree = Function<StringFreeFn>("flint_bridge_string_free");
                 var executionBinding = new ExecutionAdapter(this, capabilities).ExecutionBinding;
                 IntPtr config = Utf8(configJson);
@@ -201,6 +205,21 @@ namespace Flint.Bridge
                 if (result == 3) throw new BridgeStoppedException();
             }
             finally { Marshal.FreeHGlobal(settings); }
+        }
+
+        public string ResolveRuntime(string kind)
+        {
+            if (string.IsNullOrEmpty(kind)) throw new ArgumentNullException(nameof(kind));
+            IntPtr name = Utf8(kind);
+            IntPtr errorMessage;
+            IntPtr resolved;
+            try { resolved = _resolveRuntime(name, out errorMessage); }
+            finally { Marshal.FreeHGlobal(name); }
+            string error = TakeString(errorMessage);
+            string path = TakeString(resolved);
+            if (string.IsNullOrEmpty(path))
+                throw new InvalidOperationException(error ?? ("Managed runtime unavailable: " + kind));
+            return path;
         }
 
         /// <summary>Destroys the core; call after Stop returns true unless the hosting context is ending.</summary>

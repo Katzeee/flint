@@ -137,18 +137,11 @@ fn scan_python_root(root: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-fn bundled_python_runtimes_dir() -> Option<PathBuf> {
-    env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("runtimes").join("python")))
-}
-
 fn managed_python_candidates(state: &StateDir) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    if let Some(bundled) = bundled_python_runtimes_dir() {
-        scan_python_root(&bundled, &mut found);
+    for root in state.managed_runtime_roots("python") {
+        scan_python_root(&root, &mut found);
     }
-    scan_python_root(&state.python_runtimes(), &mut found);
     found
 }
 
@@ -215,7 +208,7 @@ pub fn resolve_base_python(state: &StateDir) -> Result<ResolvedPython> {
     }
     bail!(
         "no Python 3.{MIN_PYTHON_MINOR}+ runtime found; install Python 3.{MIN_PYTHON_MINOR}+, place a standalone runtime in runtimes/python next to flint or in {}, or set FLINT_PYTHON",
-        state.python_runtimes().display()
+        state.managed_runtime_dir("python").display()
     )
 }
 

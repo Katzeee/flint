@@ -99,7 +99,6 @@ class BridgeManager:
         host: str,
         create_scheduler: Optional[Callable[[], object]] = None,
         dispatch_initialization: Optional[Callable[[Callable[[], None]], None]] = None,
-        namespace=None,
         register_shutdown: Optional[Callable[[Callable[[], None]], Callable[[], None]]] = None,
     ):
         """Build a BridgeManager backed by CodeExecutor, defaulting to WorkerThread and inline dispatch."""
@@ -110,8 +109,7 @@ class BridgeManager:
             from ..execution.scheduling import WorkerThread
 
             scheduler = WorkerThread() if create_scheduler is None else create_scheduler()
-            ns = namespace() if callable(namespace) else namespace
-            return ExecutionCapabilities(CodeExecutor(ns), scheduler)
+            return ExecutionCapabilities(CodeExecutor(), scheduler)
 
         return cls(host, create_execution, dispatcher, register_shutdown)
 

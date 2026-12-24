@@ -97,5 +97,46 @@ pub fn claim_directory() -> io::Result<PathBuf> {
     Ok(user_directory()?.join("runtime").join("claims"))
 }
 
+/// Resolves the out-of-process C# compiler in priority order:
+/// `FLINT_CSHARP_COMPILER` -> managed runtimes (`<tool_dir>/runtimes/csharp-compiler/`, `state_dir/runtimes/csharp-compiler/`) -> `PATH`.
+pub fn resolve_csharp_compiler() -> Result<PathBuf> {
+    const EXECUTABLE: &str = if cfg!(windows) {
+        "flint-csharp-compiler.exe"
+    } else {
+        "flint-csharp-compiler"
+    };
+    if let Some(explicit) = std::env::var_os("FLINT_CSHARP_COMPILER").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(explicit);
+        anyhow::ensure!(
+            path.is_file(),
+            "FLINT_CSHARP_COMPILER does not exist: {}",
+            path.display()
+        );
+        return Ok(path);
+    }
+    let mut searched = Vec::new();
+    if let Ok(root) = user_directory() {
+        for dir in StateDir::new(root).managed_runtime_roots("csharp-compiler") {
+            let candidate = dir.join(EXECUTABLE);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+            searched.push(candidate.display().to_string());
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(EXECUTABLE);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    anyhow::bail!(
+        "Flint C# compiler ({EXECUTABLE}) was not found; place it under runtimes/csharp-compiler next to flint or in Flint's local data directory, or set FLINT_CSHARP_COMPILER (checked: {})",
+        searched.join(", ")
+    )
+}
+
 #[cfg(test)]
 mod tests;

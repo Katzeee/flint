@@ -30,19 +30,57 @@ pub(super) fn python_request(root: &Path) -> Result<String> {
     Ok(requirements.into_iter().collect::<Vec<_>>().join(","))
 }
 
-fn tool_version(name: &str) -> Result<String> {
+pub(super) fn tool_table(name: &str) -> Result<toml::Table> {
     let manifest: toml::Table = include_str!("../../../Cargo.toml").parse()?;
-    Ok(manifest["workspace"]["metadata"]["tools"][name]["version"]
-        .as_str()
-        .context("workspace must declare the tool version")?
-        .to_owned())
+    manifest["workspace"]["metadata"]["tools"][name]
+        .as_table()
+        .cloned()
+        .with_context(|| format!("workspace must declare tool metadata for {name}"))
 }
 
-fn tools_dir(root: &Path) -> PathBuf {
+fn tool_version(name: &str) -> Result<String> {
+    tool_table(name)?
+        .get("version")
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned)
+        .with_context(|| format!("workspace must declare the {name} version"))
+}
+
+pub(super) fn tools_dir(root: &Path) -> PathBuf {
     let path = target_dir(root).join("tools");
     #[cfg(windows)]
     let path = PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\"));
     path
+}
+
+pub(super) fn fetch_verified_archive(root: &Path, url: &str, filename: &str, checksum: &str) -> Result<PathBuf> {
+    let dir = tools_dir(root);
+    let archive = dir.join(filename);
+    fs::create_dir_all(&dir)?;
+    let valid_archive = fs::read(&archive).is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == checksum);
+    if !valid_archive {
+        let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+        execute(
+            root,
+            curl,
+            &[
+                "--fail",
+                "--location",
+                "--silent",
+                "--show-error",
+                "--output",
+                archive.to_str().context("archive path is not UTF-8")?,
+                url,
+            ],
+            &[],
+        )?;
+    }
+    let bytes = fs::read(&archive)?;
+    anyhow::ensure!(
+        format!("{:x}", Sha256::digest(&bytes)) == checksum,
+        "{filename} archive checksum mismatch"
+    );
+    Ok(archive)
 }
 
 fn prek_path(root: &Path) -> PathBuf {
@@ -107,38 +145,14 @@ fn install_protoc(root: &Path) -> Result<()> {
         ("macos", "x86_64" | "aarch64") => "osx-universal_binary",
         (os, arch) => anyhow::bail!("no protoc distribution for {os}/{arch}"),
     };
-    let manifest: toml::Table = include_str!("../../../Cargo.toml").parse()?;
-    let checksum = manifest["workspace"]["metadata"]["tools"]["protoc"]["sha256"][platform]
+    let checksum = tool_table("protoc")?["sha256"][platform]
         .as_str()
-        .context("workspace must declare the protoc archive checksum")?;
+        .context("workspace must declare the protoc archive checksum")?
+        .to_owned();
     let filename = format!("protoc-{version}-{platform}.zip");
-    let archive = tools_dir(root).join(&filename);
-    fs::create_dir_all(tools_dir(root))?;
-    let valid_archive = fs::read(&archive).is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == checksum);
-    if !valid_archive {
-        let url = format!("https://github.com/protocolbuffers/protobuf/releases/download/v{version}/{filename}");
-        let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-        execute(
-            root,
-            curl,
-            &[
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--output",
-                archive.to_str().context("protoc archive path is not UTF-8")?,
-                &url,
-            ],
-            &[],
-        )?;
-    }
-    let bytes = fs::read(&archive)?;
-    anyhow::ensure!(
-        format!("{:x}", Sha256::digest(&bytes)) == checksum,
-        "protoc archive checksum mismatch"
-    );
-    zip::ZipArchive::new(Cursor::new(bytes))?.extract(tools_dir(root).join("protoc"))?;
+    let url = format!("https://github.com/protocolbuffers/protobuf/releases/download/v{version}/{filename}");
+    let archive = fetch_verified_archive(root, &url, &filename, &checksum)?;
+    zip::ZipArchive::new(Cursor::new(fs::read(&archive)?))?.extract(tools_dir(root).join("protoc"))?;
     Ok(())
 }
 

@@ -59,7 +59,7 @@ def _load_bridge_api():
         _bind(bridge_api)
     except AttributeError as error:
         raise BridgeCreationError("abi_mismatch", "Bridge core is missing {}".format(error))
-    if bridge_api.flint_bridge_abi_version() != 1:
+    if bridge_api.flint_bridge_abi_version() != 2:
         raise BridgeCreationError("abi_mismatch", "Unsupported native Bridge ABI")
     return bridge_api
 
@@ -93,6 +93,8 @@ def _bind(bridge_api):
     bridge_api.flint_bridge_stop.argtypes = [ctypes.c_void_p]
     bridge_api.flint_bridge_stop.restype = ctypes.c_bool
     bridge_api.flint_bridge_destroy.argtypes = [ctypes.c_void_p]
+    bridge_api.flint_bridge_resolve_runtime.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+    bridge_api.flint_bridge_resolve_runtime.restype = ctypes.c_void_p
     bridge_api.flint_bridge_string_free.argtypes = [ctypes.c_void_p]
 
 

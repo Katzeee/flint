@@ -8,7 +8,8 @@ namespace Flint.Unity
     public static class EditorBridge
     {
         private static readonly BridgeManager manager = new BridgeManager("unity", UnityRuntime.Version,
-            () => new ExecutionCapabilities(new UnityExecution(), UnityRuntime.Callbacks), UnityRuntime.Callbacks.Post);
+            () => new ExecutionCapabilities(new UnityExecution(() => manager.ResolveRuntime("csharp-compiler")), UnityRuntime.Callbacks),
+            UnityRuntime.Callbacks.Post);
         private const string SessionKey = "Flint.Bridge.Connection";
 
         [DataContract]

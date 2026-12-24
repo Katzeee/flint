@@ -1,19 +1,11 @@
 //! Bundle companion and compiler runtimes alongside `flint` for distribution.
-use crate::{execute, target_dir};
+use crate::{execute, setup, target_dir};
 use anyhow::{Context, Result, bail, ensure};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
-
-fn tools_dir(root: &Path) -> PathBuf {
-    let path = target_dir(root).join("tools");
-    #[cfg(windows)]
-    let path = PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\"));
-    path
-}
 
 fn bundle_csharp_compiler(root: &Path, output: &Path) -> Result<()> {
     let rid = match (std::env::consts::OS, std::env::consts::ARCH) {
@@ -59,8 +51,7 @@ fn bundle_csharp_compiler(root: &Path, output: &Path) -> Result<()> {
 }
 
 fn bundle_python(root: &Path, output: &Path) -> Result<()> {
-    let manifest: toml::Table = include_str!("../../../Cargo.toml").parse()?;
-    let meta = &manifest["workspace"]["metadata"]["tools"]["python_standalone"];
+    let meta = setup::tool_table("python_standalone")?;
     let version = meta["version"]
         .as_str()
         .context("workspace must declare python_standalone version")?;
@@ -75,35 +66,11 @@ fn bundle_python(root: &Path, output: &Path) -> Result<()> {
         .as_str()
         .context("workspace must declare python_standalone checksum")?;
     let filename = format!("cpython-{version}+{release}-{triple}-install_only.tar.gz");
-    let archive = tools_dir(root).join(&filename);
-    fs::create_dir_all(tools_dir(root))?;
-
-    let valid_archive = fs::read(&archive).is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == checksum);
-    if !valid_archive {
-        let encoded_name = filename.replace('+', "%2B");
-        let url =
-            format!("https://github.com/astral-sh/python-build-standalone/releases/download/{release}/{encoded_name}");
-        let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-        execute(
-            root,
-            curl,
-            &[
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--output",
-                archive.to_str().context("python archive path is not UTF-8")?,
-                &url,
-            ],
-            &[],
-        )?;
-    }
-    let bytes = fs::read(&archive)?;
-    ensure!(
-        format!("{:x}", Sha256::digest(&bytes)) == checksum,
-        "python_standalone archive checksum mismatch"
+    let url = format!(
+        "https://github.com/astral-sh/python-build-standalone/releases/download/{release}/{}",
+        filename.replace('+', "%2B")
     );
+    let archive = setup::fetch_verified_archive(root, &url, &filename, checksum)?;
 
     let dest = output.join("python").join(version);
     if dest.exists() {

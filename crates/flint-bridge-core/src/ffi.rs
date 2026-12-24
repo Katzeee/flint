@@ -53,7 +53,7 @@ impl From<&CreationError> for CreationErrorKind {
 
 #[no_mangle]
 pub extern "C" fn flint_bridge_abi_version() -> u32 {
-    1
+    2
 }
 
 /// Returns null on failure and sets `error_kind` to a nonzero
@@ -244,6 +244,40 @@ pub unsafe extern "C" fn flint_step_fail(
     traceback: *const c_char,
 ) {
     Step::fail(step, present(code), present(message), input(traceback));
+}
+
+/// Resolves a Flint managed runtime executable by kind (e.g. `"csharp-compiler"`).
+///
+/// # Safety
+/// `kind` must be null or a readable NUL-terminated UTF-8 string; `error_message` must be null
+/// or aligned, writable, and exclusively borrowed for the call.
+#[no_mangle]
+pub unsafe extern "C" fn flint_bridge_resolve_runtime(
+    kind: *const c_char,
+    error_message: *mut *mut c_char,
+) -> *mut c_char {
+    if !error_message.is_null() {
+        *error_message = ptr::null_mut();
+    }
+    let resolved = match input(kind).as_deref() {
+        Some("csharp-compiler") => flint_contracts::config::resolve_csharp_compiler(),
+        Some(other) => Err(anyhow::anyhow!("unknown managed runtime kind {other:?}")),
+        None => Err(anyhow::anyhow!("managed runtime kind is null or not UTF-8")),
+    };
+    match resolved {
+        Ok(path) => CString::new(path.to_string_lossy().replace('\0', ""))
+            .expect("path has no NUL bytes")
+            .into_raw(),
+        Err(error) => {
+            if !error_message.is_null() {
+                let message = format!("{error:#}");
+                *error_message = CString::new(message.replace('\0', "\\0"))
+                    .expect("error text has no NUL bytes")
+                    .into_raw();
+            }
+            ptr::null_mut()
+        }
+    }
 }
 
 /// # Safety

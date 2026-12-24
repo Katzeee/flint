@@ -77,6 +77,10 @@ bool flint_bridge_stop(const FlintBridgeCore *core);
  * the host still holds. Call it after stop returns true, unless the hosting
  * context itself is ending. */
 void flint_bridge_destroy(FlintBridgeCore *core);
+/* Resolves a Flint managed runtime executable by kind (e.g. "csharp-compiler").
+ * Returns a UTF-8 path, or null and sets error_message when unavailable.
+ * Free non-null returned strings with flint_bridge_string_free. */
+char *flint_bridge_resolve_runtime(const char *kind, char **error_message);
 void flint_bridge_string_free(char *value);
 
 void flint_step_run(FlintStep *step);

@@ -52,12 +52,37 @@ impl StateDir {
         self.0.join("plugins").join("hosts")
     }
 
-    pub fn python_runtimes(&self) -> PathBuf {
-        self.0.join("runtimes").join("python")
+    pub fn managed_runtime_dir(&self, name: &str) -> PathBuf {
+        self.0.join("runtimes").join(name)
     }
 
-    pub fn csharp_compiler_dir(&self) -> PathBuf {
-        self.0.join("runtimes").join("csharp-compiler")
+    /// Candidate directories for a managed runtime in priority order:
+    /// sibling to the current executable, sibling to the running backend's `tool_dir`, then this state directory.
+    pub fn managed_runtime_roots(&self, name: &str) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        let mut push = |dir: PathBuf| {
+            if !roots.contains(&dir) {
+                roots.push(dir);
+            }
+        };
+        if let Some(dir) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|p| p.join("runtimes").join(name)))
+        {
+            push(dir);
+        }
+        if let Some(dir) = self
+            .runtime()
+            .endpoints()
+            .ok()
+            .flatten()
+            .and_then(|ep| ep.tool_dir)
+            .map(|dir| dir.join("runtimes").join(name))
+        {
+            push(dir);
+        }
+        push(self.managed_runtime_dir(name));
+        roots
     }
 
     pub fn host_envs(&self) -> PathBuf {

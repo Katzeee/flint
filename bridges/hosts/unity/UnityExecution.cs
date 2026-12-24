@@ -10,17 +10,24 @@ namespace Flint.Unity
     internal sealed class UnityExecution : IExecutor
     {
         private readonly AsyncLocal<object> logScope = new AsyncLocal<object>();
+        private readonly Func<string> resolveCompiler;
+
+        internal UnityExecution(Func<string> resolveCompiler)
+        {
+            this.resolveCompiler = resolveCompiler;
+        }
 
         public Task<object> Prepare(ExecutionRequest request)
         {
+            var compilerPath = resolveCompiler();
             var references = CollectReferences();
             var defines = CollectDefines();
-            return CompileAsync(request.Code ?? "", request.Filename, references, defines);
+            return CompileAsync(compilerPath, request.Code ?? "", request.Filename, references, defines);
         }
 
-        private static async Task<object> CompileAsync(string code, string filename, string[] references, string[] defines)
+        private static async Task<object> CompileAsync(string compilerPath, string code, string filename, string[] references, string[] defines)
         {
-            return await CsharpCompiler.CompileAsync(code, filename, references, defines).ConfigureAwait(false);
+            return await CsharpCompiler.CompileAsync(compilerPath, code, filename, references, defines).ConfigureAwait(false);
         }
 
         public Task Run(object preparedResult, TextWriter stdout, TextWriter stderr)
