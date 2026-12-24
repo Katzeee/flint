@@ -1,6 +1,6 @@
 # Unity Bridge
 
-Use Flint to run C# code in Unity Editor on Windows x64 with Mono.
+Use Flint to run standard C# code in Unity Editor (Unity 2021.2+) on Windows x64 with Mono.
 
 ## Install and connect
 
@@ -10,12 +10,15 @@ To connect without installing the package, use `flint apps` to find the Editor's
 
 ## Run code
 
-Submit C# statements, for example:
+Submit standard C# 9+ source (top-level statements or a full program with `Main`), importing namespaces explicitly:
 
 ```csharp
+using UnityEngine;
+using UnityEditor;
+
 Debug.Log(Selection.activeGameObject);
 ```
 
-`System`, `UnityEngine`, and `UnityEditor` are available without adding `using` directives. Full source files and async scripts are not supported. Logs written by the submitted code appear in its output; later callbacks' logs are not included.
+Flint does not pre-import namespaces or wrap your code. Compilation runs out of process through `flint-csharp-compiler.exe` (placed under `runtimes/csharp-compiler/` next to `flint.exe` or in Flint's local data directory, or overridden with `FLINT_CSHARP_COMPILER`), using the Editor's loaded assemblies and active script compilation defines. Logs written by the submitted code appear in its output; later callbacks' logs are not included.
 
-Keep the Editor open and responsive. Requests wait while Unity compiles scripts. After scripts reload or the backend starts again, Flint reconnects automatically unless you disconnect it. Interrupted code is not rerun automatically; check its effects before submitting it again.
+Keep the Editor open and responsive. After scripts reload or the backend starts again, Flint reconnects automatically unless you disconnect it. Interrupted code is not rerun automatically; check its effects before submitting it again.

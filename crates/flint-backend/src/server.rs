@@ -195,6 +195,9 @@ impl Backend {
             .publish_endpoints(RuntimeEndpoints {
                 control: bound_control.port(),
                 bridge: bound_bridge.port(),
+                tool_dir: std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)),
             })
             .context("cannot publish backend endpoints")?;
         let endpoints = PublishedEndpoints(runtime);

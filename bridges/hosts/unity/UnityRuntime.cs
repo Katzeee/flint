@@ -9,7 +9,9 @@ namespace Flint.Unity
     {
         internal static readonly Type Editor = ReflectionApi.Find("UnityEditor.EditorApplication");
         internal static readonly Type Application = ReflectionApi.Find("UnityEngine.Application");
-        internal static readonly Type Builder = ReflectionApi.Find("UnityEditor.Compilation.AssemblyBuilder");
+        internal static readonly Type BuildSettings = ReflectionApi.Find("UnityEditor.EditorUserBuildSettings");
+        internal static readonly Type CompilationPipeline = ReflectionApi.Find("UnityEditor.Compilation.CompilationPipeline");
+        internal static readonly Type AssembliesType = ReflectionApi.Find("UnityEditor.Compilation.AssembliesType");
         internal static readonly CallbackQueue Callbacks = new CallbackQueue();
 
         internal static string Version()

@@ -19,6 +19,7 @@ fn publish_control(api: &Application, port: u16) -> Result<()> {
     api.config.state.runtime().publish_endpoints(RuntimeEndpoints {
         control: port,
         bridge: 1,
+        tool_dir: None,
     })?;
     Ok(())
 }

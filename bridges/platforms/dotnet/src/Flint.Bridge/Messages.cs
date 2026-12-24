@@ -34,6 +34,7 @@ namespace Flint.Bridge
     public sealed class ExecutionRequest
     {
         [DataMember(Name = "code")] public string Code { get; set; }
+        [DataMember(Name = "filename")] public string Filename { get; set; }
     }
 
     internal static class Json

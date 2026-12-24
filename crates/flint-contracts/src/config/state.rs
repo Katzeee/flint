@@ -8,10 +8,13 @@ use std::{
 use uuid::Uuid;
 
 /// Active ports published by the running backend while it holds its backend lease.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeEndpoints {
     pub control: u16,
     pub bridge: u16,
+    /// Directory containing the running `flint` executable, used by Bridges to locate bundled runtimes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +54,10 @@ impl StateDir {
 
     pub fn python_runtimes(&self) -> PathBuf {
         self.0.join("runtimes").join("python")
+    }
+
+    pub fn csharp_compiler_dir(&self) -> PathBuf {
+        self.0.join("runtimes").join("csharp-compiler")
     }
 
     pub fn host_envs(&self) -> PathBuf {

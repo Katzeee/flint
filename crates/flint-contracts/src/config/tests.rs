@@ -15,16 +15,18 @@ fn runtime_endpoints_publish_overwrite_reject_invalid_and_clear() {
     let first = RuntimeEndpoints {
         control: 40001,
         bridge: 31234,
+        tool_dir: None,
     };
-    runtime.publish_endpoints(first).unwrap();
+    runtime.publish_endpoints(first.clone()).unwrap();
     assert_eq!(runtime.endpoints().unwrap(), Some(first));
     assert_eq!(runtime.bridge_port(), 31234);
 
     let second = RuntimeEndpoints {
         control: 40002,
         bridge: 31235,
+        tool_dir: None,
     };
-    runtime.publish_endpoints(second).unwrap();
+    runtime.publish_endpoints(second.clone()).unwrap();
     assert_eq!(runtime.endpoints().unwrap(), Some(second));
     assert_eq!(runtime.bridge_port(), 31235);
 

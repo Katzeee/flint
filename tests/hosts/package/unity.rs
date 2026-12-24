@@ -115,7 +115,9 @@ fn exported_package_registers_and_executes() -> Result<()> {
         &app,
         id,
         &workflow,
-        "var found = new System.Collections.Generic.List<string>();\n\
+        "using System;\n\
+         using UnityEngine;\n\
+         var found = new System.Collections.Generic.List<string>();\n\
          foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())\n    \
          if (assembly.GetName().Name == \"Flint.Unity\") found.Add(assembly.Location);\n\
          Debug.Log(\"FLINT_ADAPTERS \" + string.Join(\"|\", found.ToArray()) + \" FLINT_END\");",
