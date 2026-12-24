@@ -2,7 +2,7 @@
 
 Export `flint-houdini.zip` with `flint bridge export houdini`. Extract `flint.json` and the adjacent `flint` directory into `$HOUDINI_USER_PREF_DIR/packages`, then restart Houdini. The package connects when the UI is ready. Open **Flint > Connection Settings** for the shared [connection controls](../../README.md#connection-settings).
 
-Keep Houdini open and responsive while running Python code through Flint. Use `hou` to work with the current scene. Connecting through `hython` or Houdini Engine is not supported.
+Keep Houdini open and responsive while running Python code through Flint. Import `hou` explicitly to work with the current scene. Connecting through `hython` or Houdini Engine is not supported.
 
 To connect without installing the package, use `flint apps` to find Houdini's PID, then run `flint attach --pid <pid>`.
 

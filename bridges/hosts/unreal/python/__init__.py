@@ -12,12 +12,6 @@ def create_scheduler():
     return UnrealTickerQueue(unreal)
 
 
-def namespace():
-    import unreal
-
-    return {"unreal": unreal}
-
-
 def dispatch_initialization(callback):
     """Schedule `callback` once on Unreal's Game Thread from any thread."""
     import unreal
@@ -48,6 +42,5 @@ manager = BridgeManager.standard(
     "unreal",
     create_scheduler,
     dispatch_initialization,
-    namespace=namespace,
     register_shutdown=register_shutdown,
 )

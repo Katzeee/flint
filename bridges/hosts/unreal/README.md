@@ -14,9 +14,11 @@ flint attach --pid <pid>
 
 ## Run code
 
-Submit Python code; `unreal` is available in the execution namespace and runs on the Editor's Game Thread:
+Submit Python code; it runs on the Editor's Game Thread. Import `unreal` explicitly:
 
 ```python
+import unreal
+
 print(unreal.SystemLibrary.get_engine_version())
 ```
 

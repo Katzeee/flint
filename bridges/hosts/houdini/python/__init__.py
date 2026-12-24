@@ -11,12 +11,6 @@ def create_scheduler():
     return QtMainThread(Qt)
 
 
-def namespace():
-    import hou
-
-    return {"hou": hou}
-
-
 def dispatch_initialization(callback):
     import hou
     import hdefereval
@@ -26,4 +20,4 @@ def dispatch_initialization(callback):
     hdefereval.executeDeferred(callback)
 
 
-manager = BridgeManager.standard("houdini", create_scheduler, dispatch_initialization, namespace=namespace)
+manager = BridgeManager.standard("houdini", create_scheduler, dispatch_initialization)
