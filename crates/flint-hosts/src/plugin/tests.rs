@@ -1,5 +1,8 @@
 use super::*;
-use crate::platform::PlatformEntry;
+use crate::{
+    companion::{CompanionEnv, TargetProbe},
+    platform::PlatformEntry,
+};
 use flint_contracts::config::StateDir;
 use std::fs;
 
@@ -31,7 +34,7 @@ fn every_builtin_host_and_export_target_builds() {
                     }
                 }
                 Attach::Companion(companion) => {
-                    let expected = format!("{}/__init__.py", companion.module.replace('.', "/"));
+                    let expected = format!("flint_bridge/{}/__init__.py", companion.host_id());
                     assert!(
                         companion.layout.files().any(|(path, _)| path == expected),
                         "Companion attach entry {expected} missing from staged layout for {}",
@@ -87,7 +90,7 @@ fn external_companion_plugin_loads_and_conflicts_or_unknown_fields_are_rejected(
     let temp = tempfile::tempdir().unwrap();
     let state = StateDir::new(temp.path().to_path_buf());
     let plugin_dir = state.host_plugins().join("demo_audio");
-    fs::create_dir_all(plugin_dir.join("python")).unwrap();
+    fs::create_dir_all(plugin_dir.join("python").join("__pycache__")).unwrap();
     fs::write(
         plugin_dir.join("host.toml"),
         r#"
@@ -97,15 +100,23 @@ executables = ["DemoAudio.exe"]
 
 [attach]
 mode = "companion"
-runtime = "python"
+env = "python"
 python_dir = "python"
 packages = ["demo-sdk==1.0.0"]
+probes = ["listening_ports"]
 "#,
     )
     .unwrap();
     fs::write(
         plugin_dir.join("python").join("__init__.py"),
-        "def create_manager(target_pid, listening_ports): pass\n",
+        "def create_manager(target): pass\n",
+    )
+    .unwrap();
+    fs::write(plugin_dir.join("python").join("bootstrap.lua"), "return 'hello'\n").unwrap();
+    fs::write(plugin_dir.join("python").join("stale.pyc"), b"bytecode").unwrap();
+    fs::write(
+        plugin_dir.join("python").join("__pycache__").join("cached.pyc"),
+        b"bytecode",
     )
     .unwrap();
 
@@ -138,9 +149,27 @@ display_name = "Typo"
 
 [attach]
 mode = "companion"
-runtime = "python"
+env = "python"
 python_dir = "python"
 unknown_field = true
+"#,
+    )
+    .unwrap();
+
+    // Unknown probe name must fail manifest deserialization.
+    let bad_probe_dir = state.host_plugins().join("bad_probe");
+    fs::create_dir_all(&bad_probe_dir).unwrap();
+    fs::write(
+        bad_probe_dir.join("host.toml"),
+        r#"
+id = "bad_probe"
+display_name = "Bad Probe"
+
+[attach]
+mode = "companion"
+env = "python"
+python_dir = "python"
+probes = ["nonexistent_probe"]
 "#,
     )
     .unwrap();
@@ -151,6 +180,7 @@ unknown_field = true
     assert_eq!(registry.display_name("shell"), Some("Shell"));
     assert!(registry.get("python").is_none());
     assert!(registry.get("typo_attach").is_none());
+    assert!(registry.get("bad_probe").is_none());
     assert_eq!(
         registry
             .classify_executable(OsStr::new("demoaudio.exe"))
@@ -160,14 +190,27 @@ unknown_field = true
     let Attach::Companion(companion) = registry.attachment("demo_audio").unwrap() else {
         panic!("expected companion attach");
     };
-    assert_eq!(companion.module, "flint_bridge.demo_audio");
-    let HostRuntime::Python { packages } = companion.runtime();
+    assert_eq!(companion.host_id(), "demo_audio");
+    assert_eq!(companion.probes(), &[TargetProbe::ListeningPorts]);
+    let CompanionEnv::Python { packages } = companion.env();
     assert_eq!(packages, &vec!["demo-sdk==1.0.0".to_string()]);
     assert!(
         companion
             .layout
             .files()
             .any(|(path, _)| path == "flint_bridge/demo_audio/__init__.py")
+    );
+    assert!(
+        companion
+            .layout
+            .files()
+            .any(|(path, _)| path == "flint_bridge/demo_audio/bootstrap.lua")
+    );
+    assert!(
+        !companion
+            .layout
+            .files()
+            .any(|(path, _)| path.ends_with(".pyc") || path.contains("__pycache__"))
     );
     assert!(
         companion

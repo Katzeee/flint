@@ -9,7 +9,7 @@ import pytest
 
 from flint_bridge.connection.execution_adapter import ExecutionAdapter
 from flint_bridge.connection.execution_binding import RELEASE
-from flint_bridge.execution.capabilities import ExecutionCapabilities
+from flint_bridge.execution.capabilities import ExecutionCapabilities, ExecutionError
 
 
 class BridgeApi:
@@ -30,7 +30,8 @@ class BridgeApi:
         self.events.append(("succeed", step, result_id))
 
     def flint_step_fail(self, step, code, message, trace):
-        self.events.append(("fail", step, trace.decode(), code, message.decode()))
+        decoded_code = code.decode() if isinstance(code, bytes) else code
+        self.events.append(("fail", step, trace.decode(), decoded_code, message.decode()))
 
 
 class Scheduler:
@@ -207,3 +208,53 @@ def test_post_hands_the_step_to_the_scheduler_and_reports_refusal(bound):
     bridge_api, execution_adapter, execution_binding = bound(Idle(), Closed())
     assert not execution_binding.post(execution_binding.context, 42)
     bound.release(execution_binding.context)
+
+
+def test_execution_error_passes_host_code_message_and_traceback_for_sync_and_future(bound):
+    pending = Future()
+
+    class ForeignExecutor:
+        def prepare(self, req):
+            if req["code"] == "syntax":
+                raise ExecutionError(
+                    "unexpected symbol near '}'", traceback='[string "probe.lua"]:1: syntax error', code="lua_syntax"
+                )
+            return req
+
+        def run(self, prepared_result, out, err):
+            if prepared_result["code"] == "sync":
+                raise ExecutionError(
+                    "attempt to index a nil value", traceback="stack traceback:\n\tprobe.lua:4: in main chunk"
+                )
+            return pending
+
+    bridge_api, _, binding = bound(ForeignExecutor())
+    binding.prepare(binding.context, request("syntax"), 1)
+    assert bridge_api.events[-1] == (
+        "fail",
+        1,
+        '[string "probe.lua"]:1: syntax error',
+        "lua_syntax",
+        "unexpected symbol near '}'",
+    )
+
+    binding.prepare(binding.context, request("sync"), 2)
+    binding.run(binding.context, bridge_api.events[-1][2], 3)
+    assert bridge_api.events[-1] == (
+        "fail",
+        3,
+        "stack traceback:\n\tprobe.lua:4: in main chunk",
+        None,
+        "attempt to index a nil value",
+    )
+
+    binding.prepare(binding.context, request("async"), 4)
+    binding.run(binding.context, bridge_api.events[-1][2], 5)
+    pending.set_exception(ExecutionError("boom", traceback="stack traceback:\n\tasync.lua:9", code="lua_runtime"))
+    assert bridge_api.events[-1] == (
+        "fail",
+        5,
+        "stack traceback:\n\tasync.lua:9",
+        "lua_runtime",
+        "boom",
+    )

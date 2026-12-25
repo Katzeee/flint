@@ -7,8 +7,11 @@ use flint_contracts::{
     instance::TargetProcess,
     protocol::{Failure, FailureCode},
 };
-use flint_hosts::{CompanionAttach, CompanionCommand, CompanionPrepareError, os::job::ProcessJobHandle};
+use flint_hosts::{
+    CompanionAttach, CompanionCommand, CompanionPrepareError, CompanionTarget, os::job::ProcessJobHandle,
+};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
@@ -39,9 +42,8 @@ enum ControlError {
 enum ControlRequest {
     Start {
         id: String,
-        module: String,
-        target: TargetProcess,
-        listening_ports: Vec<u16>,
+        target: CompanionTarget,
+        context: Map<String, Value>,
         settings: HostSettings,
     },
     ApplySettings {
@@ -332,7 +334,7 @@ impl CompanionSupervisor {
         let state = state.clone();
         let spawned = tokio::task::spawn_blocking(move || -> std::result::Result<CompanionProcess, Failure> {
             let launch = companion
-                .prepare_launch(target_owned.pid, &state)
+                .prepare_launch(&target_owned, &state)
                 .map_err(|error| match error {
                     CompanionPrepareError::EnvNotPrepared(env_err) => {
                         Failure::with_message(FailureCode::AttachFailed, env_err.to_string())
@@ -344,9 +346,8 @@ impl CompanionSupervisor {
             let start_result = process.send_request(
                 &ControlRequest::Start {
                     id: req_id,
-                    module: launch.module,
-                    target: target_owned,
-                    listening_ports: launch.listening_ports,
+                    target: launch.target,
+                    context: launch.context,
                     settings,
                 },
                 timeout,

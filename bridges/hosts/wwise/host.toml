@@ -4,6 +4,7 @@ executables = ["Wwise.exe", "WwiseConsole.exe"]
 
 [attach]
 mode = "companion"
-runtime = "python"
+env = "python"
 python_dir = "python"
 packages = ["waapi-client==0.8.1"]
+probes = ["listening_ports"]

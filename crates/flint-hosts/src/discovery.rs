@@ -151,6 +151,19 @@ fn has_same_host_ancestor<'a>(
     false
 }
 
+/// Returns the full executable path for a running process, if readable.
+pub fn process_executable(pid: u32) -> Option<String> {
+    let mut system = System::new();
+    let target = Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[target]),
+        false,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+    );
+    let path = executable_of(&system, pid);
+    (!path.is_empty()).then_some(path)
+}
+
 fn executable_of(system: &System, pid: u32) -> String {
     system
         .process(Pid::from_u32(pid))

@@ -1,8 +1,8 @@
 //! Python runtime resolution and per-host isolated package provisioning for Companion Bridges.
 
+use super::env::{EnvError, PrepareEnvOutcome};
 use anyhow::{Context, Result, bail, ensure};
 use flint_contracts::config::StateDir;
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
@@ -24,23 +24,6 @@ pub struct ResolvedPython {
 pub struct PreparedPythonEnv {
     pub python: ResolvedPython,
     pub packages_dir: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct PrepareEnvOutcome {
-    pub host: String,
-    pub python: String,
-    pub python_version: String,
-    pub packages_dir: Option<PathBuf>,
-    pub already_prepared: bool,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum EnvError {
-    #[error("host {host:?} environment is not prepared; run `flint host prepare {host}` first")]
-    NotPrepared { host: String },
-    #[error(transparent)]
-    Other(#[from] anyhow::Error),
 }
 
 fn hide_window(command: &mut Command) {
@@ -273,9 +256,10 @@ pub fn prepare_host_env(state: &StateDir, host_id: &str, packages: &[String]) ->
     if packages.is_empty() {
         return Ok(PrepareEnvOutcome {
             host: host_id.to_owned(),
-            python: python.executable.display().to_string(),
-            python_version: python.version,
-            packages_dir: None,
+            env: "python".into(),
+            executable: python.executable.display().to_string(),
+            version: python.version,
+            env_dir: None,
             already_prepared: true,
         });
     }
@@ -283,9 +267,10 @@ pub fn prepare_host_env(state: &StateDir, host_id: &str, packages: &[String]) ->
     if target.join(READY_MARKER).is_file() {
         return Ok(PrepareEnvOutcome {
             host: host_id.to_owned(),
-            python: python.executable.display().to_string(),
-            python_version: python.version,
-            packages_dir: Some(target),
+            env: "python".into(),
+            executable: python.executable.display().to_string(),
+            version: python.version,
+            env_dir: Some(target),
             already_prepared: true,
         });
     }
@@ -323,9 +308,10 @@ pub fn prepare_host_env(state: &StateDir, host_id: &str, packages: &[String]) ->
 
     Ok(PrepareEnvOutcome {
         host: host_id.to_owned(),
-        python: python.executable.display().to_string(),
-        python_version: python.version,
-        packages_dir: Some(target),
+        env: "python".into(),
+        executable: python.executable.display().to_string(),
+        version: python.version,
+        env_dir: Some(target),
         already_prepared: false,
     })
 }

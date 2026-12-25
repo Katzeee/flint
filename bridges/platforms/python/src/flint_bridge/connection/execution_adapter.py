@@ -5,6 +5,7 @@ import itertools
 import json
 import traceback
 
+from ..execution.capabilities import ExecutionError
 from .execution_binding import ExecutionBinding, POST, PREPARE, RUN, DISCARD, RELEASE
 
 # The core may call back until it releases the registration. A released adapter
@@ -92,7 +93,7 @@ class ExecutionAdapter:
         try:
             result = invoke()
         except BaseException as error:
-            self._fail(step, error, traceback.format_exc())
+            self._fail(step, error)
             return
         if isinstance(result, Future):
             result.add_done_callback(lambda future: self._settle(step, future, done))
@@ -103,11 +104,19 @@ class ExecutionAdapter:
         try:
             value = future.result()
         except BaseException as error:
-            self._fail(step, error, "".join(traceback.format_exception(type(error), error, error.__traceback__)))
+            self._fail(step, error)
             return
         done(value)
 
-    def _fail(self, step, error, trace):
-        self._bridge_api.flint_step_fail(
-            step, None, str(error).encode("utf-8", "replace"), trace.encode("utf-8", "replace")
-        )
+    def _fail(self, step, error):
+        if isinstance(error, ExecutionError):
+            code = error.code.encode("utf-8", "replace") if error.code else None
+            message = error.message.encode("utf-8", "replace")
+            trace_bytes = error.traceback.encode("utf-8", "replace")
+        else:
+            code = None
+            message = str(error).encode("utf-8", "replace")
+            trace_bytes = "".join(traceback.format_exception(type(error), error, error.__traceback__)).encode(
+                "utf-8", "replace"
+            )
+        self._bridge_api.flint_step_fail(step, code, message, trace_bytes)

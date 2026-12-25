@@ -154,13 +154,49 @@ def test_standard_builds_default_and_custom_host_managers():
         caps.scheduler.close()
 
     custom_scheduler = object()
-    custom_mgr = BridgeManager.standard("custom", create_scheduler=lambda: custom_scheduler)
+    custom_executor = object()
+    custom_mgr = BridgeManager.standard(
+        "custom",
+        create_scheduler=lambda: custom_scheduler,
+        create_executor=lambda: custom_executor,
+        runtime_version="Lua 5.4",
+    )
     custom_caps = custom_mgr.create_execution()
     assert custom_caps.scheduler is custom_scheduler
+    assert custom_caps.executor is custom_executor
+    assert custom_caps.runtime_version == "Lua 5.4"
+
+    python_mgr = BridgeManager.standard("py-custom", create_scheduler=lambda: custom_scheduler)
+    python_caps = python_mgr.create_execution()
+    assert python_caps.scheduler is custom_scheduler
+    assert python_caps.runtime_version is None
     import io
 
     out, err = io.StringIO(), io.StringIO()
-    compiled = custom_caps.executor.prepare({"code": "print(6 * 7)"})
-    custom_caps.executor.run(compiled, out, err)
+    compiled = python_caps.executor.prepare({"code": "print(6 * 7)"})
+    python_caps.executor.run(compiled, out, err)
     assert out.getvalue().strip() == "42"
     assert err.getvalue() == ""
+
+
+def test_bridge_reports_custom_runtime_version_or_defaults_to_python(monkeypatch):
+    from flint_bridge.connection.bridge import Bridge
+    from flint_bridge.execution.capabilities import ExecutionCapabilities
+
+    captured = []
+
+    class FakeNativeCore:
+        def __init__(self, config, capabilities):
+            captured.append(config)
+
+    class DummyScheduler:
+        def close(self):
+            pass
+
+    monkeypatch.setattr("flint_bridge.connection.bridge.NativeCore", FakeNativeCore)
+
+    Bridge(ExecutionCapabilities(object(), DummyScheduler(), runtime_version="Lua 5.4"), "reaper", "127.0.0.1", 1, "R")
+    assert captured[-1]["runtime_version"] == "Lua 5.4"
+
+    Bridge(ExecutionCapabilities(object(), DummyScheduler()), "maya", "127.0.0.1", 1, "M")
+    assert "Python" in captured[-1]["runtime_version"]

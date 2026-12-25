@@ -19,8 +19,12 @@ A host application as listed by Flint: its registration, its discovered process,
 _Avoid_: Instance for the listed application; an instance is its identity.
 
 **Host runtime**:
-The interpreter or managed runtime inside a host application that executes submitted code. Its version is reported by a connected instance.
+The interpreter or managed runtime inside a host application that executes submitted code (such as CPython, Mono, or Lua). Its version is reported by a connected instance; a host adapter declares it on `ExecutionCapabilities` when it differs from the Bridge's own platform runtime.
 _Avoid_: Runtime without qualification.
+
+**Companion environment**:
+The managed runtime environment (declared by `env` under `[attach]` when `mode = "companion"`, such as `env = "python"`) that runs an out-of-process Companion Bridge subprocess and prepares its packages. It is orthogonal to the host runtime that executes submitted code: a Python Companion can execute Python itself or forward another language to the target host.
+_Avoid_: Host runtime for the Companion process's own environment.
 
 **Host candidate**:
 A discovered host application process that may support a Bridge but has not necessarily connected to the backend.
@@ -44,7 +48,7 @@ The per-user secret that every Bridge registration must present; the backend rej
 The shared native component of a Bridge that owns its connection, registration, heartbeat, framing, and reconnection behavior. It orchestrates each execution's preparation, invocation, cancellation, and result through the host's execution capabilities; the host runtime executes the code. It holds a process-wide claim so a host process runs at most one Bridge.
 
 **Execution capabilities**:
-The host-specific part of execution that a host adapter supplies to the Bridge core: a scheduler that runs the core's callbacks on the thread where the host executes code, and an executor that prepares and runs submitted code in the host runtime. When and whether each step happens, and how its outcome is reported, belong to the core.
+The host-specific part of execution that a host adapter supplies to the Bridge core: a scheduler that runs the core's callbacks on the thread where the host executes code, an executor that prepares and runs submitted code in the host runtime (reporting target-runtime failures with `ExecutionError` when forwarding non-platform code), and an optional target `runtime_version` when the executed runtime differs from the Bridge's own platform. When and whether each step happens, and how its outcome is reported, belong to the core.
 
 **Execution coordinator**:
 The part of the Bridge core that coordinates scheduling, preparation, invocation, cancellation, and completion of an execution through its execution binding.

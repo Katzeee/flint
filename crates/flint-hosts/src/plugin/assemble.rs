@@ -9,7 +9,6 @@ use crate::{
     companion::CompanionAttach,
     layout::{CORE, Format, Layout, NATIVE_CORE, join},
     platform::{Platform, PlatformEntry, dotnet, python},
-    runtime::HostRuntime,
 };
 use anyhow::{Result, ensure};
 
@@ -26,16 +25,16 @@ pub(crate) struct ExportSpec {
 impl HostPlugin {
     fn python_dir_for_host(&self) -> Option<&str> {
         match self.manifest.attach.as_ref()? {
-            AttachManifest::Inject(InjectManifest::Cpython { python_dir, .. })
-            | AttachManifest::Companion(CompanionManifest::Python { python_dir, .. }) => Some(python_dir.as_str()),
+            AttachManifest::Inject(InjectManifest::Cpython { python_dir, .. }) => Some(python_dir.as_str()),
             AttachManifest::Inject(InjectManifest::Mono { .. }) => None,
+            AttachManifest::Companion(companion) => companion.python_dir(),
         }
     }
 
-    /// Assembles the core Python platform library plus this host's Python files under `flint_bridge/<id>/`.
+    /// Assembles the core Python platform library plus this host's Python adapter and bundled assets under `flint_bridge/<id>/`.
     fn assemble_python_layout(&self, root: &str, python_dir: &str) -> Result<Layout> {
         let mut layout = Platform::Python.library(root)?;
-        let host_files = self.source.collect_dir(python_dir, true)?;
+        let host_files = self.source.collect_dir(python_dir)?;
         let host_pkg_prefix = join(root, &python::host_dir(&self.manifest.id));
         let mut has_init = false;
         for (rel, bytes) in host_files {
@@ -91,17 +90,15 @@ impl HostPlugin {
                     }),
                 })))
             }
-            AttachManifest::Companion(CompanionManifest::Python {
-                python_dir, packages, ..
-            }) => {
-                let layout = self.assemble_python_layout("", python_dir)?;
+            AttachManifest::Companion(companion) => {
+                let layout = match companion {
+                    CompanionManifest::Python { python_dir, .. } => self.assemble_python_layout("", python_dir)?,
+                };
                 Ok(Some(Attach::Companion(CompanionAttach {
                     host_id: self.manifest.id.clone(),
                     layout,
-                    module: python::host_module(&self.manifest.id),
-                    runtime: HostRuntime::Python {
-                        packages: packages.clone(),
-                    },
+                    env: companion.to_env(),
+                    probes: companion.probes().to_vec(),
                 })))
             }
         }
@@ -116,7 +113,7 @@ impl HostPlugin {
         };
         let mut layout = Layout::default();
         for copy in &install.trees {
-            for (rel, bytes) in self.source.collect_dir(&copy.source, false)? {
+            for (rel, bytes) in self.source.collect_dir(&copy.source)? {
                 layout = layout.owned_file(&join(&copy.dest, &rel), bytes)?;
             }
         }

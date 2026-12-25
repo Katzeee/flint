@@ -130,3 +130,28 @@ def test_bind_default_waapi_url_defaults_without_overriding_explicit_url():
 
     wwise.bind_default_waapi_url("ws://127.0.0.1:19090/waapi", client_cls=FakeWaapiClient)
     assert FakeWaapiClient().url == "ws://127.0.0.1:19090/waapi"
+
+
+def test_create_manager_reads_listening_ports_from_companion_target(monkeypatch):
+    from flint_bridge import CompanionTarget
+
+    seen = {}
+
+    def fake_probe(target_pid, listening_ports):
+        seen["pid"] = target_pid
+        seen["ports"] = listening_ports
+        return "ws://127.0.0.1:18080/waapi", {"processId": target_pid}
+
+    monkeypatch.setattr(wwise, "probe_wamp_url", fake_probe)
+    monkeypatch.setattr(wwise, "bind_default_waapi_url", lambda url: seen.__setitem__("url", url))
+
+    mgr = wwise.create_manager(
+        CompanionTarget(
+            pid=4242,
+            instance_id="wwise-inst",
+            executable="C:\\Wwise\\Wwise.exe",
+            context={"listening_ports": [8080, 18080]},
+        )
+    )
+    assert mgr.host == "wwise"
+    assert seen == {"pid": 4242, "ports": [8080, 18080], "url": "ws://127.0.0.1:18080/waapi"}

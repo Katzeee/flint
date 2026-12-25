@@ -4,7 +4,7 @@ import sys
 import threading
 import types
 
-from flint_bridge.companion import run_control_loop
+from flint_bridge.companion import CompanionTarget, run_control_loop
 
 
 class FakeBridge:
@@ -16,9 +16,8 @@ class FakeBridge:
 
 
 class FakeManager:
-    def __init__(self, target_pid, listening_ports):
-        self.target_pid = target_pid
-        self.listening_ports = listening_ports
+    def __init__(self, target):
+        self.target = target
         self.connect_calls = []
         self.configure_calls = []
         self.bridge = FakeBridge()
@@ -53,8 +52,8 @@ def _socket_pair():
 def test_companion_control_loop_handles_start_reconfigure_error_and_shutdown(monkeypatch):
     created = {}
 
-    def create_manager(target_pid, listening_ports):
-        mgr = FakeManager(target_pid, listening_ports)
+    def create_manager(target):
+        mgr = FakeManager(target)
         created["manager"] = mgr
         return mgr
 
@@ -63,7 +62,9 @@ def test_companion_control_loop_handles_start_reconfigure_error_and_shutdown(mon
     monkeypatch.setitem(sys.modules, fake_mod.__name__, fake_mod)
 
     client_sock, server_sock = _socket_pair()
-    worker = threading.Thread(target=run_control_loop, args=(client_sock, "secret-token"), daemon=True)
+    worker = threading.Thread(
+        target=run_control_loop, args=(client_sock, "secret-token", fake_mod.__name__), daemon=True
+    )
     worker.start()
 
     reader = server_sock.makefile("r", encoding="utf-8", newline="\n")
@@ -81,16 +82,19 @@ def test_companion_control_loop_handles_start_reconfigure_error_and_shutdown(mon
         {
             "id": "r1",
             "op": "start",
-            "module": fake_mod.__name__,
-            "target": {"pid": 4321, "instance_id": "inst-1"},
-            "listening_ports": [8080, 8090],
+            "target": {"pid": 4321, "instance_id": "inst-1", "executable": "C:\\Demo\\app.exe"},
+            "context": {"listening_ports": [8080, 8090]},
             "settings": {"address": "127.0.0.1", "port": 26321, "name": "Demo", "token": ""},
         }
     )
     assert resp == {"id": "r1", "ok": True}
     mgr = created["manager"]
-    assert mgr.target_pid == 4321
-    assert mgr.listening_ports == [8080, 8090]
+    assert mgr.target == CompanionTarget(
+        pid=4321,
+        instance_id="inst-1",
+        executable="C:\\Demo\\app.exe",
+        context={"listening_ports": [8080, 8090]},
+    )
     assert mgr.connect_calls[0]["target"] == {"pid": 4321, "instance_id": "inst-1"}
     assert mgr.bridge.stop_callback is not None
 
@@ -128,8 +132,8 @@ def test_companion_control_loop_handles_start_reconfigure_error_and_shutdown(mon
 def test_companion_control_loop_exits_on_target_exit_callback(monkeypatch):
     created = {}
 
-    def create_manager(target_pid, listening_ports):
-        mgr = FakeManager(target_pid, listening_ports)
+    def create_manager(target):
+        mgr = FakeManager(target)
         created["manager"] = mgr
         return mgr
 
@@ -138,7 +142,7 @@ def test_companion_control_loop_exits_on_target_exit_callback(monkeypatch):
     monkeypatch.setitem(sys.modules, fake_mod.__name__, fake_mod)
 
     client_sock, server_sock = _socket_pair()
-    worker = threading.Thread(target=run_control_loop, args=(client_sock, "tok"), daemon=True)
+    worker = threading.Thread(target=run_control_loop, args=(client_sock, "tok", fake_mod.__name__), daemon=True)
     worker.start()
 
     reader = server_sock.makefile("r", encoding="utf-8", newline="\n")
@@ -150,9 +154,8 @@ def test_companion_control_loop_exits_on_target_exit_callback(monkeypatch):
             {
                 "id": "s1",
                 "op": "start",
-                "module": fake_mod.__name__,
                 "target": {"pid": 9876, "instance_id": "inst-exit"},
-                "listening_ports": [],
+                "context": {},
                 "settings": {"address": "127.0.0.1", "port": 26321, "name": "ExitTest", "token": ""},
             }
         )

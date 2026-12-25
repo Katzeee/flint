@@ -1,6 +1,7 @@
 //! Host plugin manifest schema (`host.toml`) and built-in/external file reading.
 
 use crate::{
+    companion::{CompanionEnv, TargetProbe},
     layout::{Format, validate_relative_path},
     platform::Platform,
 };
@@ -56,7 +57,7 @@ pub enum InjectManifest {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "runtime", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "env", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CompanionManifest {
     Python {
         #[serde(default)]
@@ -64,7 +65,37 @@ pub enum CompanionManifest {
         python_dir: String,
         #[serde(default)]
         packages: Vec<String>,
+        #[serde(default)]
+        probes: Vec<TargetProbe>,
     },
+}
+
+impl CompanionManifest {
+    pub(super) fn platforms(&self) -> &[String] {
+        match self {
+            Self::Python { platforms, .. } => platforms,
+        }
+    }
+
+    pub(super) fn probes(&self) -> &[TargetProbe] {
+        match self {
+            Self::Python { probes, .. } => probes,
+        }
+    }
+
+    pub(super) fn python_dir(&self) -> Option<&str> {
+        match self {
+            Self::Python { python_dir, .. } => Some(python_dir.as_str()),
+        }
+    }
+
+    pub(super) fn to_env(&self) -> CompanionEnv {
+        match self {
+            Self::Python { packages, .. } => CompanionEnv::Python {
+                packages: packages.clone(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -119,7 +150,7 @@ impl HostSource {
         }
     }
 
-    pub(super) fn collect_dir(&self, rel_dir: &str, only_py: bool) -> Result<Vec<(String, Vec<u8>)>> {
+    pub(super) fn collect_dir(&self, rel_dir: &str) -> Result<Vec<(String, Vec<u8>)>> {
         let normalized = validate_relative_path(rel_dir)?;
         let prefix = format!("{normalized}/");
         match self {
@@ -127,9 +158,6 @@ impl HostSource {
                 let mut found = Vec::new();
                 for (path, bytes) in *entries {
                     if let Some(rest) = path.strip_prefix(&prefix) {
-                        if only_py && !rest.ends_with(".py") {
-                            continue;
-                        }
                         found.push((rest.to_owned(), bytes.to_vec()));
                     }
                 }
@@ -140,7 +168,7 @@ impl HostSource {
                 let dir = root.join(&normalized);
                 ensure!(dir.is_dir(), "missing plugin directory {}", dir.display());
                 let mut found = Vec::new();
-                collect_external_dir(&dir, &dir, only_py, &mut found)?;
+                collect_external_dir(&dir, &dir, &mut found)?;
                 found.sort_by(|a, b| a.0.cmp(&b.0));
                 ensure!(
                     !found.is_empty(),
@@ -153,7 +181,7 @@ impl HostSource {
     }
 }
 
-fn collect_external_dir(root: &Path, dir: &Path, only_py: bool, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+fn collect_external_dir(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .with_context(|| format!("cannot read {}", dir.display()))?
         .collect::<std::io::Result<Vec<_>>>()?;
@@ -165,9 +193,9 @@ fn collect_external_dir(root: &Path, dir: &Path, only_py: bool, out: &mut Vec<(S
             if name == "__pycache__" {
                 continue;
             }
-            collect_external_dir(root, &path, only_py, out)?;
+            collect_external_dir(root, &path, out)?;
         } else if path.is_file() {
-            if only_py && path.extension().is_none_or(|ext| ext != "py") {
+            if path.extension().is_some_and(|ext| ext == "pyc") {
                 continue;
             }
             let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");

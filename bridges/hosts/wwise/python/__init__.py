@@ -116,10 +116,11 @@ def bind_default_waapi_url(url, client_cls=None):
     client_cls.__init__ = _bound_init
 
 
-def create_manager(target_pid, listening_ports):
+def create_manager(target):
     global WAAPI_URL, WWISE_PID
-    url, _info = probe_wamp_url(target_pid, listening_ports)
+    listening_ports = target.context.get("listening_ports", [])
+    url, _info = probe_wamp_url(target.pid, listening_ports)
     bind_default_waapi_url(url)
     WAAPI_URL = url
-    WWISE_PID = target_pid
+    WWISE_PID = target.pid
     return BridgeManager.standard("wwise")

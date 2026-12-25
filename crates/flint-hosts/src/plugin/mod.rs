@@ -6,10 +6,10 @@ mod export;
 mod manifest;
 mod registry;
 
-use crate::runtime::{HostRuntime, PrepareEnvOutcome};
+use crate::companion::{CompanionEnv, PrepareEnvOutcome};
 use anyhow::{Context, Result, bail, ensure};
 use flint_contracts::config::StateDir;
-use manifest::{AttachManifest, CompanionManifest, HostSource, is_valid_identifier, validate_host_id};
+use manifest::{AttachManifest, HostSource, is_valid_identifier, validate_host_id};
 use std::ffi::OsStr;
 
 pub use assemble::Attach;
@@ -82,23 +82,21 @@ impl HostPlugin {
             .any(|candidate| candidate.eq_ignore_ascii_case(name))
     }
 
-    pub fn runtime(&self) -> Option<HostRuntime> {
+    pub fn companion_env(&self) -> Option<CompanionEnv> {
         match self.manifest.attach.as_ref()? {
-            AttachManifest::Companion(CompanionManifest::Python { packages, .. }) => Some(HostRuntime::Python {
-                packages: packages.clone(),
-            }),
+            AttachManifest::Companion(companion) => Some(companion.to_env()),
             AttachManifest::Inject(_) => None,
         }
     }
 
     pub fn prepare_env(&self, state: &StateDir) -> Result<PrepareEnvOutcome> {
-        let Some(runtime) = self.runtime() else {
+        let Some(env) = self.companion_env() else {
             bail!(
                 "host {:?} does not use a managed companion environment",
                 self.manifest.id
             );
         };
-        runtime.prepare(state, &self.manifest.id)
+        env.prepare(state, &self.manifest.id)
     }
 }
 

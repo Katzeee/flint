@@ -29,6 +29,17 @@ class MockClient:
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/info", timeout=3) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
+_DEFAULT_CLIENT = None
+
+def set_default(client):
+    global _DEFAULT_CLIENT
+    _DEFAULT_CLIENT = client
+
+def client():
+    if _DEFAULT_CLIENT is None:
+        raise RuntimeError("no default mock client bound")
+    return _DEFAULT_CLIENT
+
 def probe(ports, expected_pid):
     for port in ports:
         try:
@@ -67,9 +78,10 @@ display_name = "Mock Companion"
 
 [attach]
 mode = "companion"
-runtime = "python"
+env = "python"
 python_dir = "python"
 packages = ["mock-sdk==0.1.0"]
+probes = ["listening_ports"]
 "#,
     )?;
     fs::write(
@@ -79,9 +91,10 @@ from flint_bridge import BridgeManager
 import mock_sdk
 
 
-def create_manager(target_pid, listening_ports):
-    client = mock_sdk.probe(listening_ports, target_pid)
-    return BridgeManager.standard("mock_companion", namespace={"mock_client": client})
+def create_manager(target):
+    ports = target.context.get("listening_ports", [])
+    mock_sdk.set_default(mock_sdk.probe(ports, target.pid))
+    return BridgeManager.standard("mock_companion")
 "#,
     )?;
     Ok(())
@@ -184,8 +197,11 @@ fn external_companion_plugin_prepare_attach_execute_reconfigure_and_cleanup() ->
     // 2. Explicit `host prepare` installs the offline wheel atomically and is idempotent.
     let prep1 = call_with_env("host", &["prepare", "mock_companion"], 0)?;
     assert_eq!(prep1["host"], "mock_companion");
+    assert_eq!(prep1["env"], "python");
+    assert!(prep1["executable"].as_str().is_some());
+    assert!(prep1["version"].as_str().is_some());
     assert_eq!(prep1["already_prepared"], false);
-    assert!(prep1["packages_dir"].as_str().is_some());
+    assert!(prep1["env_dir"].as_str().is_some());
 
     let prep2 = call_with_env("host", &["prepare", "mock_companion"], 0)?;
     assert_eq!(prep2["already_prepared"], true);
@@ -228,7 +244,7 @@ fn external_companion_plugin_prepare_attach_execute_reconfigure_and_cleanup() ->
     let run_a1 = app.execute(
         &id_a,
         &wf,
-        "import os; state = 41; info = mock_client.ping(); print(info['tag'], info['pid'], os.getpid())",
+        "import os, mock_sdk; state = 41; info = mock_sdk.client().ping(); print(info['tag'], info['pid'], os.getpid())",
         0,
     )?;
     let detail_a1 = app.details(&wf, &run_a1, 0)?;
@@ -243,7 +259,7 @@ fn external_companion_plugin_prepare_attach_execute_reconfigure_and_cleanup() ->
     let run_b = app.execute(
         &id_b,
         &wf,
-        "import os; info = mock_client.ping(); print(info['tag'], info['pid'], os.getpid(), 'state' in globals())",
+        "import os, mock_sdk; info = mock_sdk.client().ping(); print(info['tag'], info['pid'], os.getpid(), 'state' in globals())",
         0,
     )?;
     let detail_b = app.details(&wf, &run_b, 0)?;
@@ -364,5 +380,165 @@ fn external_companion_plugin_prepare_attach_execute_reconfigure_and_cleanup() ->
         target_b.0.try_wait()?.is_none(),
         "stopping backend must leave the target host process running"
     );
+    Ok(())
+}
+
+/// Install a Python-hosted Companion plugin that executes a non-Python target language via a custom executor,
+/// bundles a non-`.py` bootstrap asset, declares no probes/packages, and reports structured `ExecutionError`s.
+fn install_foreign_runtime_companion_plugin(app: &App) -> Result<()> {
+    let dir = app.directory.join("plugins").join("hosts").join("mock_foreign");
+    fs::create_dir_all(dir.join("python"))?;
+    fs::write(
+        dir.join("host.toml"),
+        r#"
+id = "mock_foreign"
+display_name = "Mock Foreign"
+
+[attach]
+mode = "companion"
+env = "python"
+python_dir = "python"
+"#,
+    )?;
+    fs::write(
+        dir.join("python").join("bootstrap.lua"),
+        "-- mock lua bootstrap asset\nreturn 'LUA_ASSET_OK'\n",
+    )?;
+    fs::write(
+        dir.join("python").join("__init__.py"),
+        r#"
+from pathlib import Path
+from flint_bridge import BridgeManager, ExecutionError
+
+
+class ForeignExecutor:
+    def __init__(self, target, asset_text):
+        self._target = target
+        self._asset = asset_text.strip()
+
+    def prepare(self, request):
+        code = request["code"].strip()
+        if code == "syntax_error":
+            raise ExecutionError(
+                "unexpected symbol near '}'",
+                traceback='[string "probe.lua"]:1: syntax error',
+                code="lua_syntax",
+            )
+        return code
+
+    def run(self, code, out, err):
+        if code == "runtime_error":
+            raise ExecutionError(
+                "attempt to index a nil value",
+                traceback="stack traceback:\n\tprobe.lua:4: in main chunk",
+                code="lua_runtime",
+            )
+        out.write(f"pid={self._target.pid}\n")
+        out.write(f"exe={bool(self._target.executable)}\n")
+        out.write(f"context_keys={sorted(self._target.context.keys())}\n")
+        out.write(f"asset={self._asset.splitlines()[-1]}\n")
+        out.write(f"code={code}\n")
+
+
+def create_manager(target):
+    asset = Path(__file__).with_name("bootstrap.lua").read_text(encoding="utf-8")
+    return BridgeManager.standard(
+        "mock_foreign",
+        create_executor=lambda: ForeignExecutor(target, asset),
+        runtime_version="MockLua 5.4",
+    )
+"#,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn companion_custom_executor_reports_runtime_assets_and_structured_error() -> Result<()> {
+    let app = App::new();
+    let py = base_python()?;
+    install_foreign_runtime_companion_plugin(&app)?;
+
+    let mut target = start_mock_target(&app, &py, "Foreign")?;
+    let pid = target.0.id();
+
+    let call_with_env = |name: &str, args: &[&str], expected: i32| -> Result<Value> {
+        let mut cmd = app.command(name);
+        cmd.args(args).env("FLINT_PYTHON", &py);
+        let output = run(&mut cmd, Duration::from_secs(60), None)?;
+        anyhow::ensure!(
+            output.status.code() == Some(expected),
+            "{name} {args:?}: expected exit {expected}, got {}\nstdout: {}\nstderr: {}",
+            output.status,
+            output.stdout,
+            output.stderr
+        );
+        serde_json::from_str(&output.stdout).with_context(|| format!("invalid JSON: {}", output.stdout))
+    };
+
+    call_with_env("start", &[], 0)?;
+
+    // No packages declared: attach succeeds without `host prepare` and reports the target's custom runtime_version.
+    let attached = call_with_env(
+        "attach",
+        &[
+            "--pid",
+            &pid.to_string(),
+            "--host-kind",
+            "mock_foreign",
+            "--name",
+            "LuaTarget",
+        ],
+        0,
+    )?;
+    assert_eq!(attached["host"], "mock_foreign");
+    assert_eq!(attached["registration"]["runtime_version"], "MockLua 5.4");
+    let instance_id = attached["instance_id"].as_str().unwrap().to_owned();
+
+    // Execute non-Python syntax: custom executor receives raw code, bundled `.lua` asset, executable, and empty context.
+    let wf = app.workflow("ForeignRuntime")?;
+    let run_ok = app.execute(&instance_id, &wf, "local x = { 1, 2 }; return x", 0)?;
+    let detail_ok = app.details(&wf, &run_ok, 0)?;
+    assert_eq!(detail_ok["status"], "succeeded", "{detail_ok}");
+    let stdout = detail_ok["stdout"].as_str().unwrap();
+    assert!(stdout.contains(&format!("pid={pid}")), "missing pid: {stdout}");
+    assert!(stdout.contains("exe=True"), "missing target executable: {stdout}");
+    assert!(stdout.contains("context_keys=[]"), "unexpected probes run: {stdout}");
+    assert!(
+        stdout.contains("asset=return 'LUA_ASSET_OK'"),
+        "missing bundled asset: {stdout}"
+    );
+    assert!(
+        stdout.contains("code=local x = { 1, 2 }; return x"),
+        "missing raw code: {stdout}"
+    );
+
+    // Structured ExecutionError in both prepare and run preserves host code, message, and target traceback.
+    let run_syntax = app.execute(&instance_id, &wf, "syntax_error", 1)?;
+    let detail_syntax = app.details(&wf, &run_syntax, 1)?;
+    assert_eq!(detail_syntax["status"], "failed", "{detail_syntax}");
+    assert_eq!(detail_syntax["error"]["code"], "lua_syntax", "{detail_syntax}");
+    assert_eq!(
+        detail_syntax["error"]["message"], "unexpected symbol near '}'",
+        "{detail_syntax}"
+    );
+    assert_eq!(
+        detail_syntax["traceback"].as_str().unwrap_or_default(),
+        r#"[string "probe.lua"]:1: syntax error"#
+    );
+
+    let run_err = app.execute(&instance_id, &wf, "runtime_error", 1)?;
+    let detail_err = app.details(&wf, &run_err, 1)?;
+    assert_eq!(detail_err["status"], "failed", "{detail_err}");
+    assert_eq!(detail_err["error"]["code"], "lua_runtime", "{detail_err}");
+    assert_eq!(
+        detail_err["error"]["message"], "attempt to index a nil value",
+        "{detail_err}"
+    );
+    let trace = detail_err["traceback"].as_str().unwrap_or_default();
+    assert_eq!(trace, "stack traceback:\n\tprobe.lua:4: in main chunk");
+    assert!(!trace.contains("Traceback (most recent call last)"));
+
+    app.call("stop", &[], 0)?;
+    assert!(target.0.try_wait()?.is_none());
     Ok(())
 }

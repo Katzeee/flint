@@ -5,6 +5,10 @@ import time
 from .native_core import NativeCore
 
 
+def _default_runtime_version():
+    return platform.python_implementation() + " " + platform.python_version()
+
+
 def _settings_payload(address, port, name, token):
     payload = {"address": address, "name": name, "token": token}
     if port is not None:
@@ -31,10 +35,11 @@ class Bridge:
         self._on_shutdown = on_shutdown
         self._in_shutdown = False
         self._unregister_shutdown = None
+        runtime_version = capabilities.runtime_version or _default_runtime_version()
         config = {
             "host": host,
             "settings": _settings_payload(address, port, name, token),
-            "runtime_version": platform.python_implementation() + " " + platform.python_version(),
+            "runtime_version": runtime_version,
         }
         if target is not None:
             config["target"] = {

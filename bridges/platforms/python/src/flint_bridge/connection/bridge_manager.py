@@ -100,6 +100,8 @@ class BridgeManager:
         create_scheduler: Optional[Callable[[], object]] = None,
         dispatch_initialization: Optional[Callable[[Callable[[], None]], None]] = None,
         register_shutdown: Optional[Callable[[Callable[[], None]], Callable[[], None]]] = None,
+        create_executor: Optional[Callable[[], object]] = None,
+        runtime_version: Optional[str] = None,
     ):
         """Build a BridgeManager backed by CodeExecutor, defaulting to WorkerThread and inline dispatch."""
         dispatcher = (lambda callback: callback()) if dispatch_initialization is None else dispatch_initialization
@@ -108,8 +110,9 @@ class BridgeManager:
             from ..execution.executor import CodeExecutor
             from ..execution.scheduling import WorkerThread
 
+            executor = CodeExecutor() if create_executor is None else create_executor()
             scheduler = WorkerThread() if create_scheduler is None else create_scheduler()
-            return ExecutionCapabilities(CodeExecutor(), scheduler)
+            return ExecutionCapabilities(executor, scheduler, runtime_version=runtime_version)
 
         return cls(host, create_execution, dispatcher, register_shutdown)
 

@@ -1,6 +1,6 @@
 //! Pure static capability evaluation for host plugins on the current platform.
 
-use super::manifest::{AttachManifest, CompanionManifest, HostManifest, InjectManifest, platform_matches};
+use super::manifest::{AttachManifest, HostManifest, InjectManifest, platform_matches};
 
 /// Static capabilities computed once from a plugin's manifest for this platform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,7 +14,7 @@ pub(super) fn compute_capabilities(manifest: &HostManifest) -> HostCapabilities 
         Some(AttachManifest::Inject(
             InjectManifest::Cpython { platforms, .. } | InjectManifest::Mono { platforms, .. },
         )) => cfg!(windows) && platform_matches(platforms),
-        Some(AttachManifest::Companion(CompanionManifest::Python { platforms, .. })) => platform_matches(platforms),
+        Some(AttachManifest::Companion(companion)) => platform_matches(companion.platforms()),
         None => false,
     };
     let exportable = manifest

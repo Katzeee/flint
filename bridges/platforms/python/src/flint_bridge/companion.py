@@ -1,19 +1,33 @@
 """Generic Companion Bridge process entrypoint and isolated loopback control loop."""
 
-from importlib import import_module
-import json
-import os
-import select
-import socket
-import threading
-import time
+from dataclasses import dataclass, field
+from typing import Mapping, Optional
+
+
+@dataclass(frozen=True)
+class CompanionTarget:
+    """Target host process metadata supplied to a Companion host adapter."""
+
+    pid: int
+    instance_id: str
+    executable: Optional[str] = None
+    context: Mapping[str, object] = field(default_factory=dict)
 
 
 def _send(sock, payload):
+    import json
+
     sock.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
-def run_control_loop(control_sock, auth_token):
+def run_control_loop(control_sock, auth_token, host_module):
+    from importlib import import_module
+    import json
+    import select
+    import socket
+    import threading
+    import time
+
     wake_r, wake_w = socket.socketpair()
     stop_event = threading.Event()
 
@@ -66,16 +80,22 @@ def run_control_loop(control_sock, auth_token):
                     if op == "start":
                         if manager is not None:
                             raise RuntimeError("companion already started")
-                        target = request["target"]
-                        host_module = import_module(request["module"])
-                        factory = getattr(host_module, "create_manager", None)
-                        if factory is None:
-                            raise RuntimeError(f"host module {request['module']!r} has no create_manager()")
-                        manager = factory(
-                            target_pid=target["pid"],
-                            listening_ports=request.get("listening_ports", []),
+                        raw_target = request["target"]
+                        target = CompanionTarget(
+                            pid=int(raw_target["pid"]),
+                            instance_id=str(raw_target["instance_id"]),
+                            executable=raw_target.get("executable"),
+                            context=dict(request.get("context") or {}),
                         )
-                        bridge = manager.connect(**request["settings"], target=target)
+                        mod = import_module(host_module)
+                        factory = getattr(mod, "create_manager", None)
+                        if factory is None:
+                            raise RuntimeError(f"host module {host_module!r} has no create_manager()")
+                        manager = factory(target)
+                        bridge = manager.connect(
+                            **request["settings"],
+                            target={"pid": target.pid, "instance_id": target.instance_id},
+                        )
                         # Wake the control loop immediately when BridgeCore's target watcher detects target exit.
                         bridge.on_target_exit(_wake_stop)
                         _send(control_sock, {"id": req_id, "ok": True})
@@ -111,9 +131,12 @@ def run_control_loop(control_sock, auth_token):
                 pass
 
 
-def main():
+def main(host_module):
+    import os
+    import socket
+
     port = int(os.environ.pop("FLINT_COMPANION_PORT"))
     token = os.environ.pop("FLINT_COMPANION_TOKEN")
     sock = socket.create_connection(("127.0.0.1", port), timeout=10.0)
     sock.settimeout(None)
-    run_control_loop(sock, token)
+    run_control_loop(sock, token, host_module)
