@@ -1,0 +1,9 @@
+id = "reaper"
+display_name = "REAPER"
+executables = ["reaper.exe"]
+
+[attach]
+mode = "companion"
+env = "python"
+platforms = ["windows"]
+python_dir = "python"
