@@ -169,7 +169,7 @@ impl App {
     }
     pub fn command(&self, name: &str) -> Command {
         let mut command = self.launch_command();
-        command.args([name, "--json"]);
+        command.args(["--json", name]);
         command
     }
     pub fn launch_command(&self) -> Command {
