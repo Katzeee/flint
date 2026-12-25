@@ -30,7 +30,7 @@ The desktop, CLI, `flint attach`, remote assistance invites, and local Bridges w
 
 ## Connect an application
 
-Load the appropriate Bridge in the application you want to control. Follow the [Bridge guides](bridges/README.md) for host installation and connection instructions.
+List running and connected applications with `flint apps`. Follow the [Bridge guides](bridges/README.md) for host-specific behavior and standalone language bundles.
 
 ```text
 flint apps --json
@@ -46,7 +46,7 @@ flint attach --pid <pid> --force
 flint detach --instance-id <instance-id>
 ```
 
-attach ensures the target process has a usable execution session and prints its apps entry. A host process runs at most one Bridge. When a Bridge is already attached, attach restarts a `lost` or `closed` session, applies updated settings when `ready`, or returns immediately without changing settings when `busy`. Pass `--force` to detach any existing Bridge/session first (including while `busy` or stuck). `flint detach` ends the execution session and disconnects or reclaims the Bridge without killing the host application (abandoning any in-flight execution and succeeding idempotently when already detached). Use the ID returned by attach for subsequent requests; it remains stable for the host process's lifetime. Pass `--host-kind` for a process discovery does not classify (such as a plain Python interpreter), and `--name` to label the instance. For supported hosts, in-host loading, and host-specific behavior, follow the Bridge guides above.
+attach ensures the target process has a usable execution session and prints its apps entry. A host process runs at most one Bridge. When a Bridge is already attached, attach restarts a `lost` or `closed` session, applies updated settings when `ready`, or returns immediately without changing settings when `busy`. Pass `--force` to detach any existing Bridge/session first (including while `busy` or stuck). `flint detach` ends the execution session and disconnects or reclaims the Bridge without killing the host application (abandoning any in-flight execution and succeeding idempotently when already detached). Use the ID returned by attach for subsequent requests; it remains stable for the host process's lifetime. Pass `--host-kind` for a process discovery does not classify (such as a plain Python interpreter), and `--name` to label the instance. For supported hosts and host-specific behavior, follow the Bridge guides above.
 
 ### Connect from another machine
 
@@ -56,7 +56,7 @@ The backend accepts Bridges from other machines on its Bridge port. Only this ma
 flint bridge token --json
 ```
 
-In the remote application's Bridge connection settings, enter one of those addresses, the port, and the token. Remote applications appear in apps with their instance name, host kind, and PID; previews, focus, and attach act only on this machine's processes.
+Pass one of those addresses, the port, and the token when connecting a standalone Bridge from another machine. Remote applications appear in apps with their instance name, host kind, and PID; previews, focus, and attach act only on this machine's processes.
 
 The desktop and the CLI share the backend's application discovery, inspection, and window switching. Use `flint apps info --help` and `flint apps focus --help` to inspect or focus a local application by PID. Information queries return process identity and window metadata without capturing an image. Request a preview explicitly when visual context is needed; image capture failure leaves the process information available and includes the reason. Minimized and headless processes remain discoverable. Inspection does not restore windows; window switching is an explicit action. Unity subprocesses (such as asset import workers) are internal editor processes and are excluded from discovery.
 

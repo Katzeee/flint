@@ -101,6 +101,7 @@ public static class FlintReload
     };
     let first = attach().context("initial Unity attach")?;
     crate::hosts::unity::verify_scene_execution(&app, &first)?;
+    crate::hosts::unity::verify_execution_failures(&app, &first)?;
 
     for command in ["rename", ""] {
         let before_reload = load_count();

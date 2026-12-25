@@ -4,7 +4,7 @@ using Flint.Bridge;
 
 namespace Flint.Unity
 {
-    /// <summary>The Unity adapter shared by Editor startup and external attach.</summary>
+    /// <summary>The Unity Editor Bridge adapter used by external attach and domain reload restore.</summary>
     public static class EditorBridge
     {
         private static readonly BridgeManager manager = new BridgeManager("unity", UnityRuntime.Version,
@@ -55,13 +55,6 @@ namespace Flint.Unity
             if (!manager.Disconnect()) return false;
             SaveConnection();
             return true;
-        }
-
-        // The package supplies defaults only on the first startup in this Editor session.
-        public static void Start(string nativeLibrary, string address, int? port, string name, string token)
-        {
-            if (ReadConnection().Length == 0) Connect(nativeLibrary, address, port, name, token);
-            else Restore();
         }
 
         internal static void Attach(string nativeLibrary, HostSettings settings)

@@ -484,10 +484,6 @@ function ApplicationDetail({
                       </Button>
                     ) : null}
                   </Flex>
-                ) : !connected ? (
-                  <Text as="p" size="label" tone="muted">
-                    Load the Bridge inside {application}.
-                  </Text>
                 ) : null}
               </Flex>
             </Flex>

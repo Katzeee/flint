@@ -112,15 +112,6 @@ impl HostPlugin {
             return Ok(None);
         };
         let mut layout = Layout::default();
-        for copy in &install.trees {
-            for (rel, bytes) in self.source.collect_dir(&copy.source)? {
-                layout = layout.owned_file(&join(&copy.dest, &rel), bytes)?;
-            }
-        }
-        for copy in &install.files {
-            let bytes = self.source.read_file(&copy.source)?;
-            layout = layout.owned_file(&copy.dest, bytes)?;
-        }
         if let Some(py_root) = &install.python_library {
             let py_layout = if let Some(py_dir) = self.python_dir_for_host() {
                 self.assemble_python_layout(py_root, py_dir)?
@@ -131,12 +122,6 @@ impl HostPlugin {
         }
         if let Some(dotnet_root) = &install.dotnet_library {
             layout = layout.merge(Platform::Dotnet.library(dotnet_root)?)?;
-        }
-        if let Some(core_dir) = &install.native_core_dir {
-            layout = layout.file(&join(core_dir, CORE), NATIVE_CORE)?;
-        }
-        for path in &install.versioned {
-            layout = layout.versioned(path)?;
         }
         Ok(Some(ExportSpec {
             format: install.format,

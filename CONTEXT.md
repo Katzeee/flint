@@ -39,7 +39,7 @@ The host-side connector that registers an application with the backend and carri
 _Avoid_: Host application, instance.
 
 **Host settings**:
-The backend address (IP or domain name), optional port, instance name, and optional Bridge token applied to a Bridge. Creation, reconfiguration, and attach share these settings; a host owns how its settings are persisted. Leaving the port unset uses this machine's Bridge port, and leaving the token empty uses this machine's Bridge token. Connection and disconnection are operations, not persisted settings.
+The backend address (IP or domain name), optional port, instance name, and optional Bridge token applied to a Bridge. Creation, reconfiguration, and attach share these settings. Leaving the port unset uses this machine's Bridge port, and leaving the token empty uses this machine's Bridge token. Connection and disconnection are operations, not settings.
 
 **Bridge token**:
 The per-user secret that every Bridge registration must present; the backend rejects a registration without the exact token, whatever address it comes from. It lives in the user's local data directory and is shared by every backend of that user, including isolated test runtimes. A Bridge whose host settings carry no token presents this machine's token, so only a Bridge on another machine needs it configured.
@@ -76,8 +76,8 @@ _Avoid_: Inject for the whole operation; injection is only one attach strategy.
 Explicitly ending an instance's execution session and disconnecting or reclaiming its Bridge (reclaiming a Companion subprocess, or instructing an in-process Bridge to abandon in-flight work, close its session, stop, and release its process claim) without terminating the host application process. Any in-flight execution is abandoned and late host callbacks are discarded. Detaching an instance with no Bridge or session succeeds idempotently.
 
 **Host layout**:
-A host's declaration of which embedded Bridge files it needs and where each goes, for one use: installing the Bridge by the host's own mechanism, or attaching it. The installed form is a Bridge package in the host's native format, such as a Maya module or a UPM package.
-_Avoid_: Package for the declaration; a package is what an install layout produces.
+A host or platform's declaration of which embedded Bridge files it needs and where each goes, for attaching a host or exporting a standalone language Bridge archive.
+_Avoid_: Package for the declaration; an archive is what an export layout produces.
 
 **Platform**:
 A language platform that host integrations build their Bridges on, such as Python or .NET, represented by `Platform` in `flint-hosts`. It supplies the library, Bridge manager, and attach entry its hosts share; a host chooses one platform and supplies its own adapter. A platform is not the host runtime that executes code: the .NET platform runs on Mono inside Unity.
@@ -98,7 +98,7 @@ _Avoid_: Last error, for an obstacle or for any failure in general.
 A request to a Bridge, or to start one, that was refused without changing any state, such as settings refused while host code executes or a Bridge that could not be created. Its reason returns to whoever made the request and never appears as a connection obstacle.
 
 **Host adapter**:
-The host-side code that supplies its application's `ExecutionSession`, along with its startup, settings storage, and teardown.
+The host-side code that supplies its application's `ExecutionSession`, along with its startup, dispatch, and teardown.
 
 **Backend**:
 The single local service for the current user that accepts control commands and Bridge connections, discovers, inspects, focuses, and attaches the host applications on its machine, coordinates executions, and owns workflow records. CLI sessions and the desktop reuse this service independently of their working directory. Bridges on other machines may register with it; only this machine controls it.

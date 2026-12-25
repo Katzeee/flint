@@ -1,6 +1,0 @@
-{
-  "name": "com.flint.bridge",
-  "version": "{{version}}",
-  "displayName": "Flint Bridge",
-  "description": "Connect the Unity Editor to flint."
-}

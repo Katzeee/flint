@@ -31,8 +31,6 @@ jobs:
         run: target/release/flint.exe bridge export python --output target/release/flint-python.zip
       - name: Export C# Bridge
         run: target/release/flint.exe bridge export dotnet --output target/release/flint-dotnet.zip
-      - name: Export Unity Bridge
-        run: target/release/flint.exe bridge export unity --output target/release/flint-unity.tgz
       - name: Build environments stay under target
         shell: pwsh
         run: |
@@ -47,7 +45,6 @@ jobs:
             target/release/runtimes
             target/release/flint-python.zip
             target/release/flint-dotnet.zip
-            target/release/flint-unity.tgz
   test:
     runs-on: windows-2022
     steps:

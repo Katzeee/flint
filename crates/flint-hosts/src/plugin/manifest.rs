@@ -110,21 +110,6 @@ pub struct InstallManifest {
     pub python_library: Option<String>,
     #[serde(default)]
     pub dotnet_library: Option<String>,
-    #[serde(default)]
-    pub native_core_dir: Option<String>,
-    #[serde(default)]
-    pub versioned: Vec<String>,
-    #[serde(default)]
-    pub files: Vec<InstallCopy>,
-    #[serde(default)]
-    pub trees: Vec<InstallCopy>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InstallCopy {
-    pub source: String,
-    pub dest: String,
 }
 
 #[derive(Clone)]

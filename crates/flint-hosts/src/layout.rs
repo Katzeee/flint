@@ -86,17 +86,6 @@ impl Layout {
             .try_fold(self, |layout, (path, bytes)| layout.insert(path, bytes))
     }
 
-    /// Replace `{{version}}` in a text file with Flint's version.
-    pub fn versioned(mut self, path: &str) -> Result<Self> {
-        let bytes = self
-            .files
-            .get_mut(path)
-            .with_context(|| format!("no layout file {path}"))?;
-        let text = std::str::from_utf8(bytes).with_context(|| format!("versioned file {path} is not UTF-8"))?;
-        *bytes = Cow::Owned(text.replace("{{version}}", env!("CARGO_PKG_VERSION")).into_bytes());
-        Ok(self)
-    }
-
     pub fn files(&self) -> impl Iterator<Item = (&str, &[u8])> {
         self.files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_ref()))
     }
@@ -106,14 +95,12 @@ impl Layout {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Format {
     Zip,
-    Tgz,
 }
 
 impl Format {
     pub fn extension(self) -> &'static str {
         match self {
             Format::Zip => "zip",
-            Format::Tgz => "tgz",
         }
     }
 }
@@ -134,20 +121,6 @@ pub(crate) fn write_archive(layout: &Layout, format: Format, output: &Path) -> R
                 archive.write_all(bytes)?;
             }
             archive.finish()?;
-        }
-        Format::Tgz => {
-            let compressed = flate2::GzBuilder::new()
-                .mtime(0)
-                .write(file, flate2::Compression::default());
-            let mut archive = tar::Builder::new(compressed);
-            for (path, bytes) in layout.files() {
-                let mut header = tar::Header::new_ustar();
-                header.set_size(bytes.len() as u64);
-                header.set_mode(0o644);
-                header.set_mtime(0);
-                archive.append_data(&mut header, path, bytes)?;
-            }
-            archive.into_inner()?.finish()?;
         }
     }
     Ok(())

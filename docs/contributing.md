@@ -43,17 +43,15 @@ Workflow files own durable state; live connections and pending requests are tran
 
 ## Bridge
 
-Bridge integrations live under `bridges/hosts` and compose reusable capabilities from `bridges/platforms`. A capability that another host on the same platform can use belongs to the platform, even when it currently has one consumer. Hosts own application-specific startup, dispatch, settings storage, teardown, and delivery. Platform components depend on capabilities supplied by the host rather than selecting concrete hosts. Package loading and external attach converge on the same host adapter. Source ownership and distribution boundaries are independent.
+Bridge integrations live under `bridges/hosts` and compose reusable capabilities from `bridges/platforms`. A capability that another host on the same platform can use belongs to the platform, even when it currently has one consumer. Hosts own application-specific startup, dispatch, and teardown. Platform components depend on capabilities supplied by the host rather than selecting concrete hosts. Source ownership and distribution boundaries are independent.
 
-Hosts persist their host settings; connection state is transient. Bridge creation failures leave the settings UI available and report the reason through the host's diagnostics.
-
-Runtime code supports the versions declared by its package, independently of the interpreter used by build tooling.
+Connection state is transient. Runtime code supports the versions declared by its package, independently of the interpreter used by build tooling.
 
 Execution orchestration, connection state, execution session state, and result classification belong to the native core. Hosts supply an `ExecutionSession` (scheduling on the required thread, preparing and running code, and reporting host-side session loss). Keep host callbacks off the network runtime.
 
 Language bindings translate the Bridge core's C ABI into language-native values, asynchronous completions, session state reports, errors, and lifetimes. Execution, session, and connection state remain in the core; bindings preserve its status snapshot and failure codes and add only failures they detect locally. A failed step passes the exception message and stack trace and leaves classification to the core.
 
-Importing an integration leaves connections and UI untouched. A host integration cannot replace or disconnect another host's Bridge. Graceful disconnect lets running host code finish; explicit `detach` abandons in-flight execution, discards late host callbacks, and releases the Bridge and its claim without terminating the host process.
+Importing an integration leaves connections untouched. A host integration cannot replace or disconnect another host's Bridge. Graceful disconnect lets running host code finish; explicit `detach` abandons in-flight execution, discards late host callbacks, and releases the Bridge and its claim without terminating the host process.
 
 Implement callbacks and resource release according to the [C ABI header](../crates/flint-bridge-core/include/flint_bridge_core.h). Changes to signatures or callback semantics raise the ABI version and every binding's expected version together. Keep ABI creation categories independent of Rust error variants.
 
@@ -87,9 +85,7 @@ Register desktop commands and events once in `apps/flint/src-tauri/src/desktop/i
 A type belongs in a protobuf schema only when it travels on the wire; `HostKind` and IPC types stay Rust-sourced. Protocol changes start in the owning schema, with wire semantics beside the corresponding fields and framing implementation. Generated files come only from [`tools/contracts-codegen`](../tools/contracts-codegen/src/main.rs): `cargo codegen` regenerates them in the same change as their sources, and `cargo codegen --check` verifies that they match.
 Builds use declared, locked dependencies. `cargo xtask setup` owns checkout initialization: repository dependencies and Git hooks. Build, check, and test commands use that prepared environment; application build scripts compile and embed prepared sources. Tooling declares the interpreters it requires but never provisions them; a missing prerequisite fails with an error naming the requirement.
 
-Declare host installation and attach layouts in `flint-hosts` and use its shared assembler. Platforms supply reusable libraries and attach entries; hosts add their own files (including bundled non-platform assets such as target-host bootstrap scripts) and entry parameters. Platforms construct typed runtime plans; bootstrap translates them into host-runtime calls without selecting host integrations. Keep host, platform, Companion environment (`env` in `[attach]` when `mode = "companion"`), and host runtime (`runtime` in `[attach]` when `mode = "inject"`, and `runtime_version` on `ExecutionSession`) separate when adding integrations. Companion adapters receive a generic `CompanionTarget` plus only the OS `probes` they declare in `host.toml`. Put layer-wide behavior on its enum and use a data enum for use-specific payloads; derive matching discriminants so variants have one source.
-
-Commit files a host's own tools read, such as Unity `.meta` files, beside their sources, with GUIDs stable across releases.
+Declare host export and attach layouts in `flint-hosts` and use its shared assembler. Platforms supply reusable libraries and attach entries; hosts add their own files (including bundled non-platform assets such as target-host bootstrap scripts) and entry parameters. Platforms construct typed runtime plans; bootstrap translates them into host-runtime calls without selecting host integrations. Keep host, platform, Companion environment (`env` in `[attach]` when `mode = "companion"`), and host runtime (`runtime` in `[attach]` when `mode = "inject"`, and `runtime_version` on `ExecutionSession`) separate when adding integrations. Companion adapters receive a generic `CompanionTarget` plus only the OS `probes` they declare in `host.toml`. Put layer-wide behavior on its enum and use a data enum for use-specific payloads; derive matching discriminants so variants have one source.
 
 ## Formatting and lints
 
@@ -99,7 +95,7 @@ Run `cargo xtask test lint` to check formatting and run Clippy on every workspac
 
 `cargo xtask check` runs the format, lint, and static type checks without tests or dependency preparation. Select languages with `cargo xtask check rust gui python csharp`. Python and C# test suites run their language checks before testing; the `gui` suite builds the frontend bundle, runs `check gui`, and executes frontend unit tests. Rust tests and Rust checks are separate suites, `rust` and `lint`.
 
-Generated frontend bindings and the Cairn submodule are excluded from application formatting. C# files outside the .NET projects, namely Unity UPM Editor sources and product-test fixtures, receive whitespace checks; their compilation remains with the Unity and runtime tests.
+Generated frontend bindings and the Cairn submodule are excluded from application formatting. C# files outside the .NET projects (product-test fixtures) receive whitespace checks; their compilation remains with the runtime tests.
 
 [prek.toml](../prek.toml) selects pre-commit checks from staged paths. Hooks validate projects with the same checks as CI and report problems without formatting or staging files. Run `cargo xtask check hooks` to check every tracked file.
 
@@ -111,6 +107,6 @@ Test behavior at the lowest layer that owns it, then check one representative pa
 
 The repository-root `tests` directory holds product integration tests that need the built executable or an exported Bridge package. Put shared Bridge assertions in [conformance.rs](../tests/runtime/conformance.rs) so native bindings and platform managers face the same scenarios. Platform drivers translate calls and report production results; controlled executors and dispatchers supply timing, while production code handles lifecycle. Platform-local tests cover mechanisms beyond the shared scenarios. Foreign-language scripts are runtime or host-side fixtures; Rust owns product-test orchestration.
 
-Real-host tests are ignored by default and run with `cargo xtask test hosts`. Set `FLINT_MAYA_EXE`, `FLINT_MAX_EXE`, `FLINT_BLENDER_EXE`, `FLINT_HOUDINI_EXE`, `FLINT_UNITY_EXE`, and `FLINT_UNREAL_EXE` to installed host executables. To run one package scenario, use for example `cargo test --locked --target-dir target/tests -p flint --features test-runtime --test product -- hosts::package::maya --ignored`. Rust-driven Python host tests use the interpreter uv discovers unless `FLINT_TEST_PYTHON` selects one explicitly. Host-test evidence is written under the test build's `target/tests/tmp/host-evidence`.
+Real-host tests are ignored by default and run with `cargo xtask test hosts`. Set `FLINT_HOUDINI_EXE`, `FLINT_UNITY_EXE`, `FLINT_UNREAL_EXE`, `FLINT_REAPER_EXE`, and `FLINT_WWISE_CONSOLE_EXE` to installed host executables. To run one host scenario, use for example `cargo test --locked --target-dir target/tests -p flint --features test-runtime --test product -- hosts::injection::unity --ignored`. Rust-driven Python host tests use the interpreter uv discovers unless `FLINT_TEST_PYTHON` selects one explicitly. Host-test evidence is written under the test build's `target/tests/tmp/host-evidence`.
 
 Starting a real host is expensive, so each host test can verify several related behaviors with explicit checkpoints. Real-host verification uses fresh unsaved processes and cleans up only processes created by the test. Changes to host bootstrap, dispatch, transport, or bundled dependencies require corresponding host verification.

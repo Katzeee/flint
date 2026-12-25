@@ -72,20 +72,6 @@ fn every_builtin_host_and_export_target_builds() {
 }
 
 #[test]
-#[cfg(all(windows, target_arch = "x86_64"))]
-fn the_unity_package_manifest_carries_flint_version() {
-    let registry = HostRegistry::builtin();
-    let export = registry.get("unity").unwrap().materialize_export().unwrap().unwrap();
-    let (_, manifest) = export
-        .layout
-        .files()
-        .find(|(path, _)| *path == "package/package.json")
-        .unwrap();
-    let manifest: serde_json::Value = serde_json::from_slice(manifest).unwrap();
-    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
-}
-
-#[test]
 fn external_companion_plugin_loads_and_conflicts_or_unknown_fields_are_rejected() {
     let temp = tempfile::tempdir().unwrap();
     let state = StateDir::new(temp.path().to_path_buf());

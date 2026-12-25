@@ -131,14 +131,18 @@ fn csharp_checks(root: &Path) -> Result<()> {
         &["format", "Flint.slnx", "--verify-no-changes", "--no-restore"],
         &[],
     )?;
-    for folder in ["hosts/unity/upm", "../tests/fixtures"] {
-        execute(
-            &bridges,
-            "dotnet",
-            &["format", "whitespace", folder, "--folder", "--verify-no-changes"],
-            &[],
-        )?;
-    }
+    execute(
+        &bridges,
+        "dotnet",
+        &[
+            "format",
+            "whitespace",
+            "../tests/fixtures",
+            "--folder",
+            "--verify-no-changes",
+        ],
+        &[],
+    )?;
     execute(
         &bridges,
         "dotnet",
