@@ -23,7 +23,6 @@ def _send(sock, payload):
 def run_control_loop(control_sock, auth_token, host_module):
     from importlib import import_module
     import json
-    from queue import Empty, Queue
     import select
     import socket
     import threading
@@ -32,23 +31,15 @@ def run_control_loop(control_sock, auth_token, host_module):
     wake_r, wake_w = socket.socketpair()
     wake_r.setblocking(False)
     stop_event = threading.Event()
-    session_events = Queue()
-
-    def _signal_wake():
-        try:
-            wake_w.sendall(b"\x01")
-        except OSError:
-            pass
 
     def _wake_stop():
         if stop_event.is_set():
             return
         stop_event.set()
-        _signal_wake()
-
-    def _wake_session_event(event):
-        session_events.put(event)
-        _signal_wake()
+        try:
+            wake_w.sendall(b"\x01")
+        except OSError:
+            pass
 
     def _drain_wake():
         while True:
@@ -58,11 +49,6 @@ def run_control_loop(control_sock, auth_token, host_module):
             except BlockingIOError:
                 break
             except OSError:
-                break
-        while True:
-            try:
-                session_events.get_nowait()
-            except Empty:
                 break
 
     _send(control_sock, {"auth": auth_token})
@@ -124,20 +110,15 @@ def run_control_loop(control_sock, auth_token, host_module):
                             **request["settings"],
                             target={"pid": target.pid, "instance_id": target.instance_id},
                         )
-                        # Wake the control loop immediately on target exit or execution session state events.
-                        bridge.on_target_exit(_wake_stop)
-                        if hasattr(bridge, "on_session_event"):
-                            bridge.on_session_event(_wake_session_event)
-                        _send(control_sock, {"id": req_id, "ok": True})
-                    elif op == "start_session":
-                        if manager is None:
-                            raise RuntimeError("companion has not been started")
-                        manager.start_session()
+                        # Wake the control loop immediately when the bridge stops (target exit or remote detach).
+                        bridge.on_stop(_wake_stop)
                         _send(control_sock, {"id": req_id, "ok": True})
                     elif op == "restart_session":
                         if manager is None:
                             raise RuntimeError("companion has not been started")
                         manager.restart_session()
+                        if request.get("settings") is not None:
+                            manager.configure(**request["settings"])
                         _send(control_sock, {"id": req_id, "ok": True})
                     elif op == "apply_settings":
                         if manager is None:

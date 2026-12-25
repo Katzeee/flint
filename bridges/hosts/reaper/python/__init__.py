@@ -364,13 +364,10 @@ class ReaperExecutionSession(ExecutionSession):
         self._stop_path = self.session_dir / "stop.flag"
         self._stopped_path = self.session_dir / "stopped.flag"
         self._hb_path = self.session_dir / "heartbeat.txt"
-        self._lua_hb_path = self.session_dir / "lua_heartbeat.txt"
         self._seq = itertools.count(1)
         self._closed_event = threading.Event()
         self._lost_event = threading.Event()
         self._hb_consecutive_failures = 0
-        self._last_lua_hb_value = None
-        self._last_lua_hb_seen = time.monotonic()
         self._write_heartbeat()
         self._monitor_thread = threading.Thread(target=self._monitor_loop, name="flint-reaper-monitor", daemon=True)
         self._monitor_thread.start()
@@ -378,10 +375,6 @@ class ReaperExecutionSession(ExecutionSession):
     @property
     def heartbeat_consecutive_failures(self):
         return self._hb_consecutive_failures
-
-    @property
-    def last_lua_heartbeat_age(self):
-        return time.monotonic() - self._last_lua_hb_seen
 
     def _write_heartbeat(self):
         tmp = self.session_dir / "heartbeat.tmp"
@@ -407,16 +400,6 @@ class ReaperExecutionSession(ExecutionSession):
                 f"flint-reaper: heartbeat write failed {self._hb_consecutive_failures}x: {last_error}",
                 file=sys.stderr,
             )
-
-    def _poll_lua_heartbeat(self):
-        try:
-            if self._lua_hb_path.is_file():
-                value = self._lua_hb_path.read_text(encoding="ascii", errors="replace").strip()
-                if value and value != self._last_lua_hb_value:
-                    self._last_lua_hb_value = value
-                    self._last_lua_hb_seen = time.monotonic()
-        except OSError:
-            pass
 
     def _report_lost_from_stopped_flag(self):
         if self._closed_event.is_set() or self._lost_event.is_set():
@@ -444,7 +427,6 @@ class ReaperExecutionSession(ExecutionSession):
             self._lost_event.set()
             self._mark_lost("host_session_lost", f"REAPER process {self.target_pid} exited")
             return False
-        self._poll_lua_heartbeat()
         return True
 
     def _monitor_loop(self):

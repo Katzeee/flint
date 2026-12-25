@@ -288,37 +288,40 @@ impl BridgeState {
         if !self.connected() {
             return Err(Failure::new(FailureCode::InstanceOffline));
         }
-        match &self.session {
-            SessionStatus::Ready => {}
-            SessionStatus::Busy => return Err(Failure::new(FailureCode::InstanceBusy)),
-            SessionStatus::Starting => {
-                return Err(Failure::with_message(
-                    FailureCode::InstanceOffline,
-                    "execution session is starting",
-                ));
-            }
-            SessionStatus::Closed => {
-                return Err(Failure::with_message(
-                    FailureCode::InstanceOffline,
-                    "execution session is closed",
-                ));
-            }
-            SessionStatus::Lost { code, message } => {
-                let text = if message.is_empty() {
-                    code.clone()
-                } else if code.is_empty() || code == FailureCode::HostSessionLost.as_str() {
-                    message.clone()
-                } else {
-                    format!("{message} ({code})")
-                };
-                return Err(Failure::with_message(FailureCode::HostSessionLost, text));
-            }
-        }
+        let (wire_state, wire_reason) = self.session.to_wire();
+        wire_state.check_execution_admissible(wire_reason.as_ref())?;
         self.last_execution_id += 1;
         self.session = SessionStatus::Busy;
         self.execution = Some(Execution::new(self.last_execution_id, request_id, request, outbound));
         self.send_session_update(None, None);
         Ok(self.last_execution_id)
+    }
+
+    fn fail_active_execution(&mut self, error: Failure) -> TransitionEffect {
+        let Some(exec) = self.execution.as_ref() else {
+            return TransitionEffect {
+                invalidate_steps: false,
+                discard_result_id: None,
+            };
+        };
+        let discard_result_id = match exec.stage {
+            Stage::Prepared { result_id } => Some(result_id),
+            _ => None,
+        };
+        self.flush_output();
+        let exec = self.execution.take().unwrap();
+        let _ = exec.outbound.send(envelope(
+            exec.request_id,
+            Payload::HostExecuteResponse(HostExecuteResponse {
+                status: ExecutionStatus::Failed as i32,
+                traceback: None,
+                error: Some(error),
+            }),
+        ));
+        TransitionEffect {
+            invalidate_steps: true,
+            discard_result_id,
+        }
     }
 
     pub(crate) fn report_session_state(&mut self, reported: ReportedSessionState) -> Option<TransitionEffect> {
@@ -367,27 +370,10 @@ impl BridgeState {
                 }
                 let lost_code = code.unwrap_or_else(|| FailureCode::HostSessionLost.as_str().into());
                 let lost_message = message.unwrap_or_else(|| FailureCode::HostSessionLost.description().into());
-                let mut invalidate_steps = false;
-                let mut discard_result_id = None;
-                if let Some(exec) = self.execution.as_ref() {
-                    if let Stage::Prepared { result_id } = exec.stage {
-                        discard_result_id = Some(result_id);
-                    }
-                    self.flush_output();
-                    let exec = self.execution.take().unwrap();
-                    let _ = exec.outbound.send(envelope(
-                        exec.request_id,
-                        Payload::HostExecuteResponse(HostExecuteResponse {
-                            status: ExecutionStatus::Failed as i32,
-                            traceback: None,
-                            error: Some(Failure::with_message(
-                                FailureCode::HostSessionLost,
-                                lost_message.clone(),
-                            )),
-                        }),
-                    ));
-                    invalidate_steps = true;
-                }
+                let effect = self.fail_active_execution(Failure::with_message(
+                    FailureCode::HostSessionLost,
+                    lost_message.clone(),
+                ));
                 let next = SessionStatus::Lost {
                     code: lost_code,
                     message: lost_message,
@@ -396,10 +382,7 @@ impl BridgeState {
                     self.session = next;
                     self.send_session_update(None, None);
                 }
-                Some(TransitionEffect {
-                    invalidate_steps,
-                    discard_result_id,
-                })
+                Some(effect)
             }
             ReportedSessionState::Closed { code, message } => {
                 if self.busy() {
@@ -429,35 +412,15 @@ impl BridgeState {
         if self.stopped() {
             return None;
         }
-        let mut invalidate_steps = false;
-        let mut discard_result_id = None;
         let message =
             reason.unwrap_or_else(|| "execution abandoned by detach; host execution outcome is unknown".into());
-        if let Some(exec) = self.execution.as_ref() {
-            if let Stage::Prepared { result_id } = exec.stage {
-                discard_result_id = Some(result_id);
-            }
-            self.flush_output();
-            let exec = self.execution.take().unwrap();
-            let _ = exec.outbound.send(envelope(
-                exec.request_id,
-                Payload::HostExecuteResponse(HostExecuteResponse {
-                    status: ExecutionStatus::Failed as i32,
-                    traceback: None,
-                    error: Some(Failure::with_message(
-                        FailureCode::ExecutionDisconnected,
-                        message.clone(),
-                    )),
-                }),
-            ));
-            invalidate_steps = true;
-        }
+        let effect = self.fail_active_execution(Failure::with_message(
+            FailureCode::ExecutionDisconnected,
+            message.clone(),
+        ));
         self.session = SessionStatus::Closed;
         self.send_session_update(Some(Failure::with_message(FailureCode::BridgeStopped, message)), None);
-        Some(TransitionEffect {
-            invalidate_steps,
-            discard_result_id,
-        })
+        Some(effect)
     }
 }
 

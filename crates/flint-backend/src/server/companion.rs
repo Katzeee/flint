@@ -46,12 +46,10 @@ enum ControlRequest {
         context: Map<String, Value>,
         settings: HostSettings,
     },
-    #[allow(dead_code)]
-    StartSession {
-        id: String,
-    },
     RestartSession {
         id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        settings: Option<HostSettings>,
     },
     ApplySettings {
         id: String,
@@ -63,6 +61,11 @@ enum ControlRequest {
     Shutdown {
         id: String,
     },
+}
+
+pub(super) enum AttachMode {
+    Ensure,
+    RestartSession { update_settings: bool },
 }
 
 #[derive(Deserialize)]
@@ -201,19 +204,24 @@ impl CompanionProcess {
         )
     }
 
-    fn restart_session(&mut self, request_id: &str, timeout: Duration) -> std::result::Result<(), ControlError> {
+    fn restart_session(
+        &mut self,
+        request_id: &str,
+        settings: Option<HostSettings>,
+        timeout: Duration,
+    ) -> std::result::Result<(), ControlError> {
         self.send_request(
             &ControlRequest::RestartSession {
                 id: request_id.to_owned(),
+                settings,
             },
             timeout,
         )
     }
 
-    fn detach_and_reclaim(&mut self, timeout: Duration) {
-        let id = Uuid::new_v4().simple().to_string();
-        let _ = self.send_request(&ControlRequest::Detach { id }, timeout);
-        let deadline = Instant::now() + Duration::from_millis(500);
+    fn send_and_reclaim(&mut self, request: &ControlRequest, send_timeout: Duration, exit_wait: Duration) {
+        let _ = self.send_request(request, send_timeout);
+        let deadline = Instant::now() + exit_wait;
         while Instant::now() < deadline {
             if !self.is_alive() {
                 break;
@@ -223,17 +231,14 @@ impl CompanionProcess {
         self.terminate();
     }
 
+    fn detach_and_reclaim(&mut self, timeout: Duration) {
+        let id = Uuid::new_v4().simple().to_string();
+        self.send_and_reclaim(&ControlRequest::Detach { id }, timeout, Duration::from_millis(500));
+    }
+
     fn shutdown(&mut self, timeout: Duration) {
         let id = Uuid::new_v4().simple().to_string();
-        let _ = self.send_request(&ControlRequest::Shutdown { id }, timeout);
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            if !self.is_alive() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        self.terminate();
+        self.send_and_reclaim(&ControlRequest::Shutdown { id }, timeout, timeout);
     }
 
     pub(super) fn terminate(&mut self) {
@@ -247,8 +252,7 @@ impl CompanionProcess {
     fn send_request(&mut self, request: &ControlRequest, timeout: Duration) -> std::result::Result<(), ControlError> {
         let expected_id = match request {
             ControlRequest::Start { id, .. }
-            | ControlRequest::StartSession { id }
-            | ControlRequest::RestartSession { id }
+            | ControlRequest::RestartSession { id, .. }
             | ControlRequest::ApplySettings { id, .. }
             | ControlRequest::Detach { id }
             | ControlRequest::Shutdown { id } => id.as_str(),
@@ -321,27 +325,35 @@ impl CompanionSupervisor {
             .clone()
     }
 
-    /// Starts a new Companion Bridge or applies settings to the existing live one for `target`.
-    pub(super) async fn start_or_configure(
+    /// Ensures a live Companion Bridge for `target`, restarting its session, applying settings, or spawning as needed.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn ensure_attached(
         &self,
         companion: CompanionAttach,
         target: &TargetProcess,
         request_id: &str,
         state: &StateDir,
         settings: HostSettings,
+        mode: AttachMode,
         timeout: Duration,
     ) -> std::result::Result<Arc<Mutex<CompanionProcess>>, Failure> {
         let existing = self.companions.lock().unwrap().get(&target.instance_id).cloned();
         if let Some(handle) = existing {
             let req_id = request_id.to_owned();
-            let retry_settings = settings.clone();
+            let call_settings = settings.clone();
             let handle_for_call = handle.clone();
             let alive_result = tokio::task::spawn_blocking(move || {
                 let mut proc = handle_for_call.lock().unwrap();
                 if !proc.is_alive() {
                     return None;
                 }
-                Some(proc.apply_settings(&req_id, retry_settings, timeout))
+                let result = match mode {
+                    AttachMode::Ensure => proc.apply_settings(&req_id, call_settings, timeout),
+                    AttachMode::RestartSession { update_settings } => {
+                        proc.restart_session(&req_id, update_settings.then_some(call_settings), timeout)
+                    }
+                };
+                Some(result)
             })
             .await
             .map_err(|error| Failure::caused_by(FailureCode::InternalError, &error))?;
@@ -408,54 +420,6 @@ impl CompanionSupervisor {
             .unwrap()
             .insert(target.instance_id.clone(), handle.clone());
         Ok(handle)
-    }
-
-    /// Restarts the execution session on an existing live Companion, optionally applying updated settings.
-    /// Returns `Ok(None)` if no live Companion exists for `instance_id` (caller should spawn a new one).
-    pub(super) async fn restart_session(
-        &self,
-        instance_id: &str,
-        request_id: &str,
-        settings: Option<HostSettings>,
-        timeout: Duration,
-    ) -> std::result::Result<Option<Arc<Mutex<CompanionProcess>>>, Failure> {
-        let existing = self.companions.lock().unwrap().get(instance_id).cloned();
-        let Some(handle) = existing else {
-            return Ok(None);
-        };
-        let req_id = request_id.to_owned();
-        let handle_for_call = handle.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            let mut proc = handle_for_call.lock().unwrap();
-            if !proc.is_alive() {
-                return None;
-            }
-            if let Err(err) = proc.restart_session(&req_id, timeout) {
-                return Some(Err(err));
-            }
-            if let Some(settings) = settings {
-                let settings_id = Uuid::new_v4().simple().to_string();
-                if let Err(err) = proc.apply_settings(&settings_id, settings, timeout) {
-                    return Some(Err(err));
-                }
-            }
-            Some(Ok(()))
-        })
-        .await
-        .map_err(|error| Failure::caused_by(FailureCode::InternalError, &error))?;
-
-        match outcome {
-            Some(Ok(())) => Ok(Some(handle)),
-            Some(Err(ControlError::Rejected(reason))) => Err(Failure::with_message(FailureCode::AttachFailed, reason)),
-            Some(Err(ControlError::Broken(error))) => {
-                self.companions.lock().unwrap().remove(instance_id);
-                Err(Failure::caused_by(FailureCode::AttachFailed, error.as_ref()))
-            }
-            None => {
-                self.companions.lock().unwrap().remove(instance_id);
-                Ok(None)
-            }
-        }
     }
 
     /// Sends `detach` to a supervised Companion and reclaims its child process.

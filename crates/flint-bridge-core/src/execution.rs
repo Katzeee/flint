@@ -181,6 +181,22 @@ impl BridgeState {
     }
 }
 
+pub(crate) enum ExecutionStop {
+    ClosedByBackend,
+    Stopped,
+}
+
+async fn drain_outbound(wire: &mut Wire, outbound_rx: &mut async_mpsc::UnboundedReceiver<Envelope>) {
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(250), async {
+        while let Ok(outgoing) = outbound_rx.try_recv() {
+            if wire.send(outgoing).await.is_err() {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
 pub(crate) async fn run_execution(
     mut wire: Wire,
     state: Arc<Mutex<BridgeState>>,
@@ -188,7 +204,8 @@ pub(crate) async fn run_execution(
     schedule: mpsc::Sender<u64>,
     registered_runtime: String,
     registered_session: crate::state::SessionStatus,
-) -> anyhow::Result<CloseBridge> {
+    stop: tokio_util::sync::CancellationToken,
+) -> anyhow::Result<ExecutionStop> {
     // Each session owns its receiver; executions retain only this session's sender.
     let (outbound_tx, mut outbound_rx) = async_mpsc::unbounded_channel();
     state
@@ -197,6 +214,11 @@ pub(crate) async fn run_execution(
         .attach_execution_channel(outbound_tx.clone(), &registered_runtime, &registered_session);
     loop {
         tokio::select! {
+            biased;
+            _ = stop.cancelled() => {
+                drain_outbound(&mut wire, &mut outbound_rx).await;
+                return Ok(ExecutionStop::Stopped);
+            }
             incoming = read_envelope(&mut wire) => {
                 let message = incoming?;
                 match message.payload.unwrap() {
@@ -224,11 +246,9 @@ pub(crate) async fn run_execution(
                             coordinator.apply_transition(effect);
                         }
                         // Flush any terminal execution response and SessionStateUpdate(Closed) before replying.
-                        while let Ok(outgoing) = outbound_rx.try_recv() {
-                            let _ = wire.send(outgoing).await;
-                        }
+                        drain_outbound(&mut wire, &mut outbound_rx).await;
                         let _ = wire.send(envelope(message.request_id, Payload::Ack(Ack {}))).await;
-                        return Ok(close);
+                        return Ok(ExecutionStop::ClosedByBackend);
                     }
                     _ => anyhow::bail!("unexpected execution message"),
                 }

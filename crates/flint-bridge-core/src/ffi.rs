@@ -181,6 +181,28 @@ pub unsafe extern "C" fn flint_bridge_apply_settings(core: *const BridgeCore, se
     core.apply_settings(settings) as u32
 }
 
+/// C ABI session state codes matching `FlintSessionState` in `flint_bridge_core.h`.
+#[repr(u32)]
+enum FlintSessionState {
+    Starting = 0,
+    Ready = 1,
+    // 2 is `Busy` (owned by core, not reportable across FFI).
+    Lost = 3,
+    Closed = 4,
+}
+
+impl FlintSessionState {
+    fn from_raw(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Starting),
+            1 => Some(Self::Ready),
+            3 => Some(Self::Lost),
+            4 => Some(Self::Closed),
+            _ => None,
+        }
+    }
+}
+
 /// # Safety
 /// `core` must be null or a live handle from `flint_bridge_create` for the entire call.
 /// Each non-null string pointer must address a readable NUL-terminated string for the call.
@@ -195,21 +217,22 @@ pub unsafe extern "C" fn flint_bridge_report_session_state(
     let Some(core) = core.as_ref() else {
         return false;
     };
+    let Some(state) = FlintSessionState::from_raw(state) else {
+        return false;
+    };
     let reported = match state {
-        0 => ReportedSessionState::Starting,
-        1 => ReportedSessionState::Ready {
+        FlintSessionState::Starting => ReportedSessionState::Starting,
+        FlintSessionState::Ready => ReportedSessionState::Ready {
             runtime_version: present(runtime_version),
         },
-        3 => ReportedSessionState::Lost {
+        FlintSessionState::Lost => ReportedSessionState::Lost {
             code: present(code),
             message: present(message),
         },
-        4 => ReportedSessionState::Closed {
+        FlintSessionState::Closed => ReportedSessionState::Closed {
             code: present(code),
             message: present(message),
         },
-        // Ready <-> Busy (2) is owned by core; any other value is invalid.
-        _ => return false,
     };
     core.report_session_state(reported)
 }

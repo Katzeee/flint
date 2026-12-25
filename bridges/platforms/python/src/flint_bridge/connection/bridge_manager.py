@@ -170,18 +170,6 @@ class BridgeManager:
             current.apply_settings(address, port, current.name if name is None else name, token)
             return current
 
-    def start_session(self):
-        """Ensure the current Bridge has an active session, restarting if lost or closed."""
-        with _lifecycle_lock():
-            bridge = self.current()
-            if bridge is None:
-                raise RuntimeError("No Bridge has been started for this host")
-            bridge.check_running()
-            state = bridge.status.get("session", {}).get("state")
-            if state in ("lost", "closed"):
-                return self.restart_session()
-            return bridge
-
     def restart_session(self):
         """Replace the current Bridge's ExecutionSession with a fresh one."""
         with _lifecycle_lock():

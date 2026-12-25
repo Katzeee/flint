@@ -1,6 +1,6 @@
 use crate::{
     core::StopCallback,
-    execution::run_execution,
+    execution::{ExecutionStop, run_execution},
     execution_coordinator::ExecutionCoordinator,
     settings::{Identity, SettingsSnapshot},
     state::{BridgeState, Obstacle, ObstacleKind, SessionStatus},
@@ -74,10 +74,12 @@ fn obstacle<E: Into<anyhow::Error>>(kind: ObstacleKind) -> impl FnOnce(E) -> Obs
 
 enum SessionExit {
     ClosedByBackend,
+    Stopped,
     Failed(Obstacle),
 }
 
-/// Runs one connection session until it fails or is closed by the backend.
+/// Runs one connection session until it fails, is stopped locally, or is closed by the backend.
+#[allow(clippy::too_many_arguments)]
 async fn run_session(
     identity: &Identity,
     settings_snapshot: &SettingsSnapshot,
@@ -85,31 +87,34 @@ async fn run_session(
     state: Arc<Mutex<BridgeState>>,
     coordinator: Arc<ExecutionCoordinator>,
     schedule: mpsc::Sender<u64>,
+    stop: CancellationToken,
 ) -> SessionExit {
     let port = settings_snapshot.settings.port.unwrap_or_else(local_bridge_port);
     state.lock().unwrap().set_resolved_port(settings_snapshot, port);
-    let mut heartbeat_wire = match connect(&settings_snapshot.settings.address, port)
-        .await
-        .map_err(obstacle(ObstacleKind::Unreachable))
-    {
-        Ok(wire) => wire,
-        Err(obs) => return SessionExit::Failed(obs),
+    let mut heartbeat_wire = tokio::select! {
+        biased;
+        _ = stop.cancelled() => return SessionExit::Stopped,
+        connected = connect(&settings_snapshot.settings.address, port) => match connected.map_err(obstacle(ObstacleKind::Unreachable)) {
+            Ok(wire) => wire,
+            Err(obs) => return SessionExit::Failed(obs),
+        },
     };
     let (registered_runtime, registered_session) = state.lock().unwrap().registration_snapshot();
-    let execution_wire = match register(
-        identity,
-        settings_snapshot,
-        port,
-        instance_id,
-        &registered_runtime,
-        &registered_session,
-        &mut heartbeat_wire,
-    )
-    .await
-    .map_err(obstacle(ObstacleKind::Registration))
-    {
-        Ok(wire) => wire,
-        Err(obs) => return SessionExit::Failed(obs),
+    let execution_wire = tokio::select! {
+        biased;
+        _ = stop.cancelled() => return SessionExit::Stopped,
+        registered = register(
+            identity,
+            settings_snapshot,
+            port,
+            instance_id,
+            &registered_runtime,
+            &registered_session,
+            &mut heartbeat_wire,
+        ) => match registered.map_err(obstacle(ObstacleKind::Registration)) {
+            Ok(wire) => wire,
+            Err(obs) => return SessionExit::Failed(obs),
+        },
     };
     if let Err(obs) = state
         .lock()
@@ -127,11 +132,13 @@ async fn run_session(
         schedule,
         registered_runtime,
         registered_session,
+        stop,
     );
     tokio::select! {
         Err(message) = heartbeat => SessionExit::Failed(obstacle(ObstacleKind::Lost)(message)),
         result = execution => match result {
-            Ok(_) => SessionExit::ClosedByBackend,
+            Ok(ExecutionStop::ClosedByBackend) => SessionExit::ClosedByBackend,
+            Ok(ExecutionStop::Stopped) => SessionExit::Stopped,
             Err(message) => SessionExit::Failed(obstacle(ObstacleKind::Lost)(message)),
         },
     }
@@ -205,15 +212,28 @@ pub(crate) async fn run(
         let mut changed = false;
         let mut requested = false;
         let mut closed_by_backend = false;
+        let mut stopped_locally = false;
         let obstacle = tokio::select! {
             biased;
             change = settings.changed() => {
                 changed = change.is_ok();
                 None
             },
-            exit = run_session(&identity, &current, &instance_id, state.clone(), coordinator.clone(), schedule.clone()) => match exit {
+            exit = run_session(
+                &identity,
+                &current,
+                &instance_id,
+                state.clone(),
+                coordinator.clone(),
+                schedule.clone(),
+                stop.clone(),
+            ) => match exit {
                 SessionExit::ClosedByBackend => {
                     closed_by_backend = true;
+                    None
+                }
+                SessionExit::Stopped => {
+                    stopped_locally = true;
                     None
                 }
                 SessionExit::Failed(obstacle) => Some(obstacle),
@@ -222,8 +242,10 @@ pub(crate) async fn run(
                 requested = true;
                 None
             },
-            _ = stop.cancelled() => None,
         };
+        if stopped_locally {
+            break;
+        }
         if closed_by_backend {
             let callback = {
                 state.lock().unwrap().stop();

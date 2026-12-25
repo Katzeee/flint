@@ -7,7 +7,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	activateTitleBar: () => __TAURI_INVOKE<TitleBarMode>("activate_title_bar"),
 	snapshot: () => __TAURI_INVOKE<Snapshot_Serialize>("snapshot"),
-	attach: (pid: number, nodeId: string | null) => __TAURI_INVOKE<App_Serialize>("attach", { pid, nodeId }),
+	attach: (pid: number, nodeId: string | null, force: boolean) => __TAURI_INVOKE<App_Serialize>("attach", { pid, nodeId, force }),
 	detach: (instanceId: string, nodeId: string | null) => __TAURI_INVOKE<DetachResponse>("detach", { instanceId, nodeId }),
 	workflows: () => __TAURI_INVOKE<WorkflowSummary[]>("workflows"),
 	workflow: (id: string) => __TAURI_INVOKE<Workflow_Serialize>("workflow", { id }),

@@ -422,6 +422,22 @@ pub(super) async fn attach(backend: &BackendHandle, request: AttachRequest) -> R
     attach_local(backend, request.pid, request.host_kind, request.name, request.force).await
 }
 
+fn attached_busy_app(backend: &BackendHandle, instance_id: &str) -> Option<App> {
+    let is_busy = {
+        let state = backend.0.state.lock().unwrap();
+        state
+            .session_for_instance(instance_id)
+            .is_some_and(|(_, s)| s.sender.is_some() && s.session_state == SessionState::Busy)
+    };
+    if !is_busy {
+        return None;
+    }
+    backend
+        .registered()
+        .into_iter()
+        .find(|app| app.instance_id == instance_id)
+}
+
 pub(super) async fn attach_local(
     backend: &BackendHandle,
     pid: u32,
@@ -460,24 +476,9 @@ pub(super) async fn attach_local(
 
     if force {
         let _ = detach_unlocked(backend, &target.instance_id).await;
-    } else {
-        // If a usable session is currently executing host code (`Busy`), treat the instance as
-        // already attached and return cleanly without trying to apply settings mid-execution.
-        let existing_busy = {
-            let state = backend.0.state.lock().unwrap();
-            state
-                .session_for_instance(&target.instance_id)
-                .is_some_and(|(_, s)| s.sender.is_some() && s.session_state == SessionState::Busy)
-        };
-        if existing_busy {
-            if let Some(app) = backend
-                .registered()
-                .into_iter()
-                .find(|app| app.instance_id == target.instance_id)
-            {
-                return finish_attached_app(backend, app, candidate, target.instance_id, registry).await;
-            }
-        }
+    } else if let Some(app) = attached_busy_app(backend, &target.instance_id) {
+        // Keep an actively executing session intact on a non-forced reattach.
+        return finish_attached_app(backend, app, candidate, target.instance_id, registry).await;
     }
 
     let existing_session = {
@@ -503,71 +504,49 @@ pub(super) async fn attach_local(
     let state = backend.0.state_dir.clone();
     let deadline = tokio::time::Instant::now() + backend.0.timeout;
 
-    let pending = match attach {
-        Attach::Inject(inject) => {
-            let report_path = blocking(move || inject.inject(pid, &request_id, &state, settings))
-                .await?
-                .map_err(|error| {
+    let attach_attempt: Result<PendingAttach, Failure> = match attach {
+        Attach::Inject(inject) => blocking(move || inject.inject(pid, &request_id, &state, settings))
+            .await
+            .and_then(|res| {
+                res.map_err(|error| {
                     Failure::caused_by(
                         FailureCode::AttachFailed,
                         error.context("cannot inject the Bridge").as_ref(),
                     )
-                })?;
-            PendingAttach::Inject {
+                })
+            })
+            .map(|report_path| PendingAttach::Inject {
                 report_path,
                 accepted: false,
-            }
-        }
+            }),
         Attach::Companion(companion) => {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let needs_restart = existing_session
-                .as_ref()
-                .is_some_and(|(s, _)| matches!(s, SessionState::Lost | SessionState::Closed));
-            let restarted = if needs_restart {
-                let settings_to_apply = existing_session
-                    .as_ref()
-                    .is_some_and(|(_, current_name)| current_name != &expected_name)
-                    .then(|| settings.clone());
-                backend
-                    .0
-                    .companions
-                    .restart_session(&target.instance_id, &request_id, settings_to_apply, remaining)
-                    .await?
-            } else {
-                None
-            };
-            let process = match restarted {
-                Some(process) => process,
-                None => match backend
-                    .0
-                    .companions
-                    .start_or_configure(companion, &target, &request_id, &state, settings, remaining)
-                    .await
-                {
-                    Ok(process) => process,
-                    Err(err) => {
-                        // Handle the narrow race where an execution started right as apply_settings ran.
-                        let now_busy = {
-                            let state = backend.0.state.lock().unwrap();
-                            state
-                                .session_for_instance(&target.instance_id)
-                                .is_some_and(|(_, s)| s.sender.is_some() && s.session_state == SessionState::Busy)
-                        };
-                        if now_busy {
-                            if let Some(app) = backend
-                                .registered()
-                                .into_iter()
-                                .find(|app| app.instance_id == target.instance_id)
-                            {
-                                return finish_attached_app(backend, app, candidate, target.instance_id, registry)
-                                    .await;
-                            }
-                        }
-                        return Err(err);
+            let mode = match existing_session.as_ref() {
+                Some((SessionState::Lost | SessionState::Closed, current_name)) => {
+                    companion::AttachMode::RestartSession {
+                        update_settings: current_name != &expected_name,
                     }
-                },
+                }
+                _ => companion::AttachMode::Ensure,
             };
-            PendingAttach::Companion { process }
+            backend
+                .0
+                .companions
+                .ensure_attached(companion, &target, &request_id, &state, settings, mode, remaining)
+                .await
+                .map(|process| PendingAttach::Companion { process })
+        }
+    };
+    let pending = match attach_attempt {
+        Ok(pending) => pending,
+        Err(err) => {
+            // Handle the narrow race where an execution started while reattaching (Inject or Companion).
+            if !force {
+                if let Some(app) = attached_busy_app(backend, &target.instance_id) {
+                    return finish_attached_app(backend, app, candidate, target.instance_id, registry).await;
+                }
+            }
+            return Err(err);
         }
     };
 

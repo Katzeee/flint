@@ -165,9 +165,6 @@ class NativeCore:
             self._stop_callback = None
             callback()
 
-    def on_session_event(self, callback):
-        return self._execution_adapter.on_session_event(callback)
-
     def replace_session(self, new_session):
         self.check_running()
         self._execution_adapter.replace_session(new_session)

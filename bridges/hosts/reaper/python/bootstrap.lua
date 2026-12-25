@@ -108,19 +108,15 @@ local stop_path = config.dir .. "stop.flag"
 local stopped_tmp_path = config.dir .. "stopped.tmp"
 local stopped_path = config.dir .. "stopped.flag"
 local hb_path = config.dir .. "heartbeat.txt"
-local lua_hb_tmp_path = config.dir .. "lua_heartbeat.tmp"
-local lua_hb_path = config.dir .. "lua_heartbeat.txt"
 
 local HB_CHECK_INTERVAL = 1.0
 local HB_GRACE_SECONDS = 15.0
-local LUA_HB_INTERVAL = 2.0
 
 -- Persistent per-instance user environment inheriting REAPER's native globals without extra symbols.
 local user_env = setmetatable({}, { __index = _G })
 local stopped = false
 local last_hb_seen = now_precise()
 local last_hb_check = last_hb_seen
-local last_lua_hb_write = 0.0
 local last_hb_value = read_file(hb_path)
 
 local function mark_stopped(reason, detail)
@@ -139,14 +135,6 @@ end
 reaper.atexit(function()
   mark_stopped("atexit", "reaper deferred script terminated")
 end)
-
-local function write_lua_heartbeat(now)
-  if (now - last_lua_hb_write) < LUA_HB_INTERVAL then
-    return
-  end
-  last_lua_hb_write = now
-  write_file_atomic(lua_hb_tmp_path, lua_hb_path, string.format("%.3f\n", os.time()))
-end
 
 local function check_stop(now)
   local sf = io.open(stop_path, "rb")
@@ -260,8 +248,6 @@ local function poll_once()
     return
   end
 
-  write_lua_heartbeat(now)
-
   local raw = read_file(req_path)
   if raw then
     os.remove(req_path)
@@ -276,7 +262,6 @@ local function poll_once()
     if latest_hb and #latest_hb > 0 then
       last_hb_value = latest_hb
     end
-    write_lua_heartbeat(finished_at)
   end
 end
 

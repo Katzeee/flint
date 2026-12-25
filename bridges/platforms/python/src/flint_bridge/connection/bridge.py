@@ -134,14 +134,6 @@ class Bridge:
         if fire_now:
             callback()
 
-    def on_target_exit(self, callback):
-        """Alias for `on_stop`."""
-        self.on_stop(callback)
-
-    def on_session_event(self, callback):
-        """Invoke `callback` when the active execution session reports state changes."""
-        return self._core.on_session_event(callback)
-
     def replace_session(self, new_session):
         """Replace the active ExecutionSession without recreating the Bridge."""
         self._core.replace_session(new_session)

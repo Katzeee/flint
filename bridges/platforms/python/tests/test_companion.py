@@ -10,13 +10,9 @@ from flint_bridge.companion import CompanionTarget, run_control_loop
 class FakeBridge:
     def __init__(self):
         self.stop_callback = None
-        self.session_event_callback = None
 
-    def on_target_exit(self, callback):
+    def on_stop(self, callback):
         self.stop_callback = callback
-
-    def on_session_event(self, callback):
-        self.session_event_callback = callback
 
 
 class FakeManager:
@@ -24,7 +20,6 @@ class FakeManager:
         self.target = target
         self.connect_calls = []
         self.configure_calls = []
-        self.start_session_calls = 0
         self.restart_session_calls = 0
         self.bridge = FakeBridge()
         self.disconnected = False
@@ -38,10 +33,6 @@ class FakeManager:
         self.configure_calls.append(kwargs)
         if kwargs.get("name") == "busy":
             raise RuntimeError("Bridge is executing host code")
-        return self.bridge
-
-    def start_session(self):
-        self.start_session_calls += 1
         return self.bridge
 
     def restart_session(self):
@@ -229,12 +220,17 @@ def test_companion_control_loop_handles_session_events_restart_and_detach(monkey
     ) == {"id": "s1", "ok": True}
 
     mgr = created["manager"]
-    # Session lost event wakes the control loop without exiting Companion.
-    mgr.bridge.session_event_callback({"state": "lost", "code": "reaper_lua_stopped", "message": "exited"})
-    assert rpc({"id": "s2", "op": "start_session"}) == {"id": "s2", "ok": True}
-    assert mgr.start_session_calls == 1
-    assert rpc({"id": "s3", "op": "restart_session"}) == {"id": "s3", "ok": True}
+    assert rpc(
+        {
+            "id": "s2",
+            "op": "restart_session",
+            "settings": {"address": "127.0.0.1", "port": 26321, "name": "Recovered", "token": ""},
+        }
+    ) == {"id": "s2", "ok": True}
     assert mgr.restart_session_calls == 1
+    assert mgr.configure_calls[-1]["name"] == "Recovered"
+    assert rpc({"id": "s3", "op": "restart_session"}) == {"id": "s3", "ok": True}
+    assert mgr.restart_session_calls == 2
     assert rpc({"id": "s4", "op": "detach"}) == {"id": "s4", "ok": True}
 
     worker.join(timeout=3.0)

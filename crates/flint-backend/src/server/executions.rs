@@ -225,20 +225,6 @@ pub(super) fn dispatch_local(
     Ok(())
 }
 
-fn format_lost_reason(reason: Option<&Failure>) -> String {
-    match reason {
-        Some(reason) if !reason.message.is_empty() => {
-            if reason.code.is_empty() || reason.code == FailureCode::HostSessionLost.as_str() {
-                reason.message.clone()
-            } else {
-                format!("{} ({})", reason.message, reason.code)
-            }
-        }
-        Some(reason) if !reason.code.is_empty() => reason.code.clone(),
-        _ => FailureCode::HostSessionLost.description().to_owned(),
-    }
-}
-
 fn check_session_usable(session: &state::Session, has_active_job: bool) -> Result<(), Failure> {
     if session.sender.is_none() {
         return Err(Failure::with_message(
@@ -246,28 +232,13 @@ fn check_session_usable(session: &state::Session, has_active_job: bool) -> Resul
             "the execution channel is not ready",
         ));
     }
-    match session.session_state {
-        SessionState::Starting => Err(Failure::with_message(
-            FailureCode::InstanceOffline,
-            "execution session is starting",
-        )),
-        SessionState::Lost => Err(Failure::with_message(
-            FailureCode::HostSessionLost,
-            format_lost_reason(session.session_reason.as_ref()),
-        )),
-        SessionState::Closed => Err(Failure::with_message(
-            FailureCode::InstanceOffline,
-            "execution session is closed",
-        )),
-        SessionState::Busy => Err(Failure::new(FailureCode::InstanceBusy)),
-        SessionState::Ready => {
-            if has_active_job {
-                Err(Failure::new(FailureCode::InstanceBusy))
-            } else {
-                Ok(())
-            }
-        }
+    session
+        .session_state
+        .check_execution_admissible(session.session_reason.as_ref())?;
+    if has_active_job {
+        return Err(Failure::new(FailureCode::InstanceBusy));
     }
+    Ok(())
 }
 
 fn check_local_ready(backend: &BackendHandle, instance_id: &str, is_shell: bool) -> Result<(), Failure> {

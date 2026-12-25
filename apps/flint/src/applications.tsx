@@ -17,10 +17,11 @@ import {
   Text,
   TextArea,
 } from "@cairn/ui";
-import { AppWindow, Play, RefreshCw, SquareArrowOutUpRight, Terminal, Zap } from "lucide-react";
+import { AppWindow, Play, RefreshCw, RotateCw, SquareArrowOutUpRight, Terminal, Unplug, Zap } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   attachApp,
+  detachApp,
   executeCode,
   focusApp,
   readExecution,
@@ -312,19 +313,23 @@ function ApplicationDetail({
   app,
   loading,
   onAttached,
+  onRefresh,
 }: Readonly<{
   app?: App;
   loading: boolean;
   onAttached: (app: App) => void;
+  onRefresh: () => void;
 }>) {
   const preview = useWindowPreview(app);
   const [actionError, setActionError] = useState("");
-  const [attaching, setAttaching] = useState(false);
+  const [busyAction, setBusyAction] = useState<"attach" | "force" | "detach" | null>(null);
   const registration = app?.registration;
   const connection = app ? connectionOf(app) : "not_connected";
   const lostReason = app ? sessionLostReasonOf(app) : null;
   const connected = Boolean(registration);
-  const attachable = (!registration || connection === "session_lost") && Boolean(app?.candidate?.attachable);
+  const isShell = app?.host === "shell";
+  const attachable = Boolean(app?.candidate?.attachable);
+  const canDetach = connected && !isShell;
   const nodeId = remoteNodeIdOf(app);
   const focus = async () => {
     if (app === undefined) return;
@@ -335,16 +340,29 @@ function ApplicationDetail({
       setActionError(messageOf(error));
     }
   };
-  const attach = async () => {
+  const attach = async (force = false) => {
     if (app === undefined) return;
     setActionError("");
-    setAttaching(true);
+    setBusyAction(force ? "force" : "attach");
     try {
-      onAttached(await attachApp(app.pid, nodeId));
+      onAttached(await attachApp(app.pid, nodeId, force));
     } catch (error) {
       setActionError(messageOf(error));
     } finally {
-      setAttaching(false);
+      setBusyAction(null);
+    }
+  };
+  const detach = async () => {
+    if (app === undefined) return;
+    setActionError("");
+    setBusyAction("detach");
+    try {
+      await detachApp(app.instance_id, nodeId);
+      onRefresh();
+    } catch (error) {
+      setActionError(messageOf(error));
+    } finally {
+      setBusyAction(null);
     }
   };
   const related = useResource(connected ? "workflows" : null, readWorkflows, 5000);
@@ -441,18 +459,36 @@ function ApplicationDetail({
                     </>
                   ) : null}
                 </Grid>
-                {connected && connection !== "session_lost" ? null : attachable ? (
-                  <Flex align="start">
-                    <Button onClick={() => void attach()} disabled={attaching}>
-                      {attaching ? <Spinner size="sm" /> : <Icon glyph={Zap} size="sm" />}
-                      {attaching ? "Attaching…" : connection === "session_lost" ? "Reconnect session" : "Attach Bridge"}
-                    </Button>
+                {(!connected && attachable) || connection === "session_lost" || canDetach ? (
+                  <Flex align="center" gap="2" wrap="wrap">
+                    {(!connected || connection === "session_lost") && attachable ? (
+                      <Button onClick={() => void attach(false)} disabled={busyAction !== null}>
+                        {busyAction === "attach" ? <Spinner size="sm" /> : <Icon glyph={Zap} size="sm" />}
+                        {busyAction === "attach"
+                          ? "Attaching…"
+                          : connection === "session_lost"
+                            ? "Reconnect"
+                            : "Attach Bridge"}
+                      </Button>
+                    ) : null}
+                    {connected && attachable && !isShell ? (
+                      <Button variant="secondary" onClick={() => void attach(true)} disabled={busyAction !== null}>
+                        {busyAction === "force" ? <Spinner size="sm" /> : <Icon glyph={RotateCw} size="sm" />}
+                        Force reconnect
+                      </Button>
+                    ) : null}
+                    {canDetach ? (
+                      <Button variant="secondary" onClick={() => void detach()} disabled={busyAction !== null}>
+                        {busyAction === "detach" ? <Spinner size="sm" /> : <Icon glyph={Unplug} size="sm" />}
+                        Detach
+                      </Button>
+                    ) : null}
                   </Flex>
-                ) : (
+                ) : !connected ? (
                   <Text as="p" size="label" tone="muted">
                     Load the Bridge inside {application}.
                   </Text>
-                )}
+                ) : null}
               </Flex>
             </Flex>
             <ErrorNotice error={preview.error} retry={preview.reload} />
@@ -522,6 +558,7 @@ export function Applications({
         app={apps.find((app) => app.instance_id === route.id)}
         loading={loading}
         onAttached={onAttached}
+        onRefresh={reload}
       />
     );
   }

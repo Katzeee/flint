@@ -167,7 +167,14 @@ impl BridgeCore {
             }
         };
         let target_watcher = match target_watch
-            .map(|handle| handle.spawn(state.clone(), shutdown.clone(), on_stop.clone()))
+            .map(|handle| {
+                handle.spawn(
+                    state.clone(),
+                    execution_coordinator.clone(),
+                    shutdown.clone(),
+                    on_stop.clone(),
+                )
+            })
             .transpose()
         {
             Ok(watcher) => watcher,
@@ -351,6 +358,7 @@ mod target_watch {
         pub(super) fn spawn(
             self,
             state: Arc<Mutex<BridgeState>>,
+            coordinator: Arc<ExecutionCoordinator>,
             shutdown: CancellationToken,
             on_stop: Arc<Mutex<Option<StopCallback>>>,
         ) -> anyhow::Result<TargetWatcher> {
@@ -361,6 +369,9 @@ mod target_watch {
                     let handles = [self.process.0, self.cancel_event.0];
                     let result = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
                     if result == WAIT_OBJECT_0 {
+                        if let Some(effect) = state.lock().unwrap().abandon(Some("target process exited".into())) {
+                            coordinator.apply_transition(effect);
+                        }
                         let callback = {
                             state.lock().unwrap().stop();
                             on_stop.lock().unwrap().take()
@@ -418,6 +429,7 @@ mod target_watch {
         pub(super) fn spawn(
             self,
             state: Arc<Mutex<BridgeState>>,
+            coordinator: Arc<ExecutionCoordinator>,
             shutdown: CancellationToken,
             on_stop: Arc<Mutex<Option<StopCallback>>>,
         ) -> anyhow::Result<TargetWatcher> {
@@ -426,6 +438,9 @@ mod target_watch {
                 .spawn(move || {
                     while !shutdown.is_cancelled() {
                         if TargetProcess::resolve(self.target.pid).ok().as_ref() != Some(&self.target) {
+                            if let Some(effect) = state.lock().unwrap().abandon(Some("target process exited".into())) {
+                                coordinator.apply_transition(effect);
+                            }
                             let callback = {
                                 state.lock().unwrap().stop();
                                 on_stop.lock().unwrap().take()

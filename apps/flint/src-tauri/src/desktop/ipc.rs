@@ -59,8 +59,13 @@ async fn snapshot(state: tauri::State<'_, Application>) -> Result<Snapshot, Fail
 
 #[tauri::command]
 #[specta::specta]
-async fn attach(state: tauri::State<'_, Application>, pid: u32, node_id: Option<String>) -> Result<App, Failure> {
-    state.attach(pid, None, None, node_id, false).await
+async fn attach(
+    state: tauri::State<'_, Application>,
+    pid: u32,
+    node_id: Option<String>,
+    force: bool,
+) -> Result<App, Failure> {
+    state.attach(pid, None, None, node_id, force).await
 }
 
 #[tauri::command]

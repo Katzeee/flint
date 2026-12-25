@@ -59,13 +59,33 @@ impl PeerCommand {
         !matches!(self, Self::ListApps(_))
     }
 
-    /// Audit log `(action, pid)` for user-initiated PID operations on the helper node.
-    pub(super) fn audit_pid(&self) -> Option<(&'static str, u32)> {
+    /// Audit log `(action, target, summary)` for user-initiated operations on the helper node.
+    pub(super) fn audit_target(&self) -> Option<(&'static str, String, String)> {
         match self {
-            Self::ListApps(_) | Self::Detach(_) => None,
-            Self::GetAppInfo(req) => Some((if req.preview { "preview" } else { "info" }, req.pid)),
-            Self::FocusApp(req) => Some(("focus", req.pid)),
-            Self::Attach(req) => Some(("attach", req.pid)),
+            Self::ListApps(_) => None,
+            Self::GetAppInfo(req) => {
+                let action = if req.preview { "preview" } else { "info" };
+                Some((
+                    action,
+                    format!("pid:{}", req.pid),
+                    format!("{action} local pid {}", req.pid),
+                ))
+            }
+            Self::FocusApp(req) => Some((
+                "focus",
+                format!("pid:{}", req.pid),
+                format!("focus local pid {}", req.pid),
+            )),
+            Self::Attach(req) => Some((
+                "attach",
+                format!("pid:{}", req.pid),
+                format!("attach local pid {}", req.pid),
+            )),
+            Self::Detach(req) => Some((
+                "detach",
+                req.instance_id.clone(),
+                format!("detach local instance {}", req.instance_id),
+            )),
         }
     }
 

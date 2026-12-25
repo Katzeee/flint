@@ -1,5 +1,5 @@
 //! Built-in failure codes and their default descriptions. The wire code stays open to host extensions.
-use super::Failure;
+use super::{Failure, SessionState};
 use std::{error::Error, fmt};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
@@ -132,3 +132,40 @@ impl fmt::Display for Failure {
 }
 
 impl Error for Failure {}
+
+/// Formats a `Lost` session's reason without duplicating the default `host_session_lost` code.
+pub fn format_lost_reason(reason: Option<&Failure>) -> String {
+    match reason {
+        Some(reason) if !reason.message.is_empty() => {
+            if reason.code.is_empty() || reason.code == FailureCode::HostSessionLost.as_str() {
+                reason.message.clone()
+            } else {
+                format!("{} ({})", reason.message, reason.code)
+            }
+        }
+        Some(reason) if !reason.code.is_empty() => reason.code.clone(),
+        _ => FailureCode::HostSessionLost.description().to_owned(),
+    }
+}
+
+impl SessionState {
+    /// Checks whether a new execution can be admitted in this session state.
+    pub fn check_execution_admissible(self, reason: Option<&Failure>) -> Result<(), Failure> {
+        match self {
+            Self::Ready => Ok(()),
+            Self::Busy => Err(Failure::new(FailureCode::InstanceBusy)),
+            Self::Starting => Err(Failure::with_message(
+                FailureCode::InstanceOffline,
+                "execution session is starting",
+            )),
+            Self::Closed => Err(Failure::with_message(
+                FailureCode::InstanceOffline,
+                "execution session is closed",
+            )),
+            Self::Lost => Err(Failure::with_message(
+                FailureCode::HostSessionLost,
+                format_lost_reason(reason),
+            )),
+        }
+    }
+}

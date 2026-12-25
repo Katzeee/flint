@@ -548,7 +548,7 @@ async fn handle_incoming_rpc(
         Ok(command) => {
             let cap = command.required_capability();
             let counts_as_activity = command.counts_as_activity();
-            let audit = command.audit_pid();
+            let audit = command.audit_target();
             let auth = backend
                 .0
                 .peers
@@ -564,13 +564,8 @@ async fn handle_incoming_rpc(
                         if counts_as_activity {
                             store.finish_inbound_op(conn_gen, res.is_ok());
                         }
-                        if let Some((action, pid)) = audit {
-                            store.record_activity(
-                                action,
-                                format!("pid:{pid}"),
-                                if res.is_ok() { "ok" } else { "failed" },
-                                format!("{action} local pid {pid}"),
-                            );
+                        if let Some((action, target, detail)) = audit {
+                            store.record_activity(action, target, if res.is_ok() { "ok" } else { "failed" }, detail);
                         }
                     }
                     res.unwrap_or_else(Payload::Failure)

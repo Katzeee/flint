@@ -44,7 +44,6 @@ class ExecutionAdapter:
         self._core = None
         self._unsub_lost = None
         self._unsub_ready = None
-        self._session_event_listeners = []
         self._prepared_results = {}
         self._result_ids = itertools.count(1)
         self.execution_binding = ExecutionBinding(
@@ -62,28 +61,18 @@ class ExecutionAdapter:
             self._core = core
             session = self._session
         self._bind_session_events(session)
+        # Reconcile any state transition that happened between BridgeCore creation and listener binding.
+        self._sync_session_state(core, session, include_starting=False)
 
-    def on_session_event(self, callback):
-        with self._lock:
-            self._session_event_listeners.append(callback)
-
-        def unregister():
-            with self._lock:
-                try:
-                    self._session_event_listeners.remove(callback)
-                except ValueError:
-                    pass
-
-        return unregister
-
-    def _emit_session_event(self, event):
-        with self._lock:
-            listeners = list(self._session_event_listeners)
-        for listener in listeners:
-            try:
-                listener(event)
-            except BaseException:
-                traceback.print_exc()
+    def _sync_session_state(self, core, session, *, include_starting=True):
+        state = session.state
+        if state == SESSION_STATE_READY:
+            core.report_session_state(SESSION_STATE_READY, runtime_version=session.runtime_version)
+        elif include_starting and state == SESSION_STATE_STARTING:
+            core.report_session_state(SESSION_STATE_STARTING)
+        elif state == SESSION_STATE_LOST:
+            reason = session.lost_reason or ("host_session_lost", "host execution session was lost")
+            core.report_session_state(SESSION_STATE_LOST, code=reason[0], message=reason[1])
 
     def _bind_session_events(self, session):
         def handle_lost(code, message):
@@ -93,7 +82,6 @@ class ExecutionAdapter:
                 core = self._core
             if core is not None:
                 core.report_session_state(SESSION_STATE_LOST, code=code, message=message)
-            self._emit_session_event({"state": SESSION_STATE_LOST, "code": code, "message": message})
 
         def handle_ready(runtime_version):
             with self._lock:
@@ -102,7 +90,6 @@ class ExecutionAdapter:
                 core = self._core
             if core is not None:
                 core.report_session_state(SESSION_STATE_READY, runtime_version=runtime_version)
-            self._emit_session_event({"state": SESSION_STATE_READY, "runtime_version": runtime_version})
 
         unsub_lost = session.on_lost(handle_lost)
         unsub_ready = session.on_ready(handle_ready)
@@ -137,14 +124,7 @@ class ExecutionAdapter:
             traceback.print_exc()
         self._bind_session_events(new_session)
         if core is not None:
-            state = new_session.state
-            if state == SESSION_STATE_READY:
-                core.report_session_state(SESSION_STATE_READY, runtime_version=new_session.runtime_version)
-            elif state == SESSION_STATE_STARTING:
-                core.report_session_state(SESSION_STATE_STARTING)
-            elif state == SESSION_STATE_LOST:
-                reason = new_session.lost_reason or ("host_session_lost", "host execution session was lost")
-                core.report_session_state(SESSION_STATE_LOST, code=reason[0], message=reason[1])
+            self._sync_session_state(core, new_session)
 
     def detach_session(self):
         self._unbind_current_listeners()

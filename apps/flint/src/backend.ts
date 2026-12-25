@@ -85,8 +85,8 @@ export function focusApp(pid: number, nodeId: string | null = null) {
   return withFailure(commands.focusApp(pid, nodeId));
 }
 
-export function attachApp(pid: number, nodeId: string | null = null) {
-  return withFailure(commands.attach(pid, nodeId));
+export function attachApp(pid: number, nodeId: string | null = null, force = false) {
+  return withFailure(commands.attach(pid, nodeId, force));
 }
 
 export function detachApp(instanceId: string, nodeId: string | null = null) {

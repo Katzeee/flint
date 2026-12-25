@@ -285,10 +285,8 @@ def test_execution_adapter_bridges_session_lost_and_replace_session(bound):
             super().close()
 
     core = TrackingCore()
-    events = []
     first = LostableSession(runtime_version="Lua 5.4", initial_state="starting")
     adapter = ExecutionAdapter(BridgeApi(), first)
-    adapter.on_session_event(events.append)
     adapter.attach_core(core)
 
     first.trigger_ready("Lua 5.4 (REAPER 7.86)")
@@ -296,7 +294,6 @@ def test_execution_adapter_bridges_session_lost_and_replace_session(bound):
 
     first.trigger_lost("reaper_lua_stopped", "heartbeat_timeout")
     assert core.reports[-1] == ("lost", "reaper_lua_stopped", "heartbeat_timeout", None)
-    assert events[-1] == {"state": "lost", "code": "reaper_lua_stopped", "message": "heartbeat_timeout"}
 
     second = LostableSession(runtime_version="Lua 5.4 (REAPER 7.87)")
     adapter.replace_session(second)
@@ -307,3 +304,13 @@ def test_execution_adapter_bridges_session_lost_and_replace_session(bound):
     assert core.reports[-1] == ("ready", None, None, "Lua 5.4 (REAPER 7.87)")
     adapter.detach_session()
     second.close()
+
+    # Transitioning Starting -> Ready before attach_core must still sync to core.
+    raced_core = TrackingCore()
+    raced = LostableSession(runtime_version="Lua 5.4", initial_state="starting")
+    raced_adapter = ExecutionAdapter(BridgeApi(), raced)
+    raced.trigger_ready("Lua 5.4 (REAPER 7.88)")
+    raced_adapter.attach_core(raced_core)
+    assert raced_core.reports[-1] == ("ready", None, None, "Lua 5.4 (REAPER 7.88)")
+    raced_adapter.detach_session()
+    raced.close()

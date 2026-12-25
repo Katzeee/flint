@@ -1,7 +1,7 @@
 //! Language-neutral messages and length-prefixed transport framing.
 pub mod failure;
 pub mod framing;
-pub use failure::FailureCode;
+pub use failure::{FailureCode, format_lost_reason};
 pub mod generated;
 pub mod timing;
 pub use framing::{
