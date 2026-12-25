@@ -51,6 +51,13 @@ typedef enum FlintCreationErrorKind {
     FLINT_CREATION_CLAIMED = 2,
     FLINT_CREATION_SYSTEM = 3
 } FlintCreationErrorKind;
+typedef enum FlintSessionState {
+    FLINT_SESSION_STARTING = 0,
+    FLINT_SESSION_READY = 1,
+    FLINT_SESSION_BUSY = 2,
+    FLINT_SESSION_LOST = 3,
+    FLINT_SESSION_CLOSED = 4
+} FlintSessionState;
 /* Creation failures report a FlintCreationErrorKind through error_kind.
  * Either output may be null. Free error_message with flint_bridge_string_free. */
 FlintBridgeCore *flint_bridge_create(const char *config_json,
@@ -70,6 +77,19 @@ char *flint_bridge_status_json(const FlintBridgeCore *core);
 /* Returns 0 when applied, 1 while executing, 2 for invalid settings, 3 after stop.
  * Reconnect likewise returns false after stop. */
 uint32_t flint_bridge_apply_settings(const FlintBridgeCore *core, const char *settings_json);
+/* Reports an execution session state transition from the host (Starting, Ready, Lost, or Closed).
+ * Ready <-> Busy transitions are owned by the core and rejected here.
+ * Reporting Lost while an execution is active immediately fails it with host_session_lost,
+ * clears busy, transitions to Lost, and notifies the backend.
+ * When reporting Ready with a non-null, non-blank runtime_version, updates the reported version.
+ * Returns false if the core is null, stopped, or the transition is rejected. */
+bool flint_bridge_report_session_state(const FlintBridgeCore *core, uint32_t state,
+                                       const char *code, const char *message,
+                                       const char *runtime_version);
+/* Abandons any in-flight execution (ignoring late host callbacks via step invalidation),
+ * transitions the execution session to Closed, and notifies the backend.
+ * Returns false if the core is null or stopped. */
+bool flint_bridge_abandon(const FlintBridgeCore *core, const char *reason);
 /* Terminal: ends the connection and cancels execution whose code has not
  * started. Returns false while prepare or run is still outstanding. */
 bool flint_bridge_stop(const FlintBridgeCore *core);
@@ -95,7 +115,8 @@ void flint_step_succeed(FlintStep *step, uintptr_t result_id);
 void flint_step_fail(FlintStep *step, const char *code, const char *message, const char *traceback);
 
 /* Creation options: {"host","runtime_version","settings"} with optional
- * "target": {"pid","instance_id"} (defaults to this process).
+ * "target": {"pid","instance_id"} (defaults to this process) and optional
+ * "initial_session_state": "starting" | "ready" (defaults to "ready").
  * A host process owns at most one Bridge:
  * create returns null if one already exists.
  * Settings: {"address","name"} with optional "port" (absent uses this machine's

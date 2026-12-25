@@ -32,6 +32,7 @@ async fn dispatch(backend: BackendHandle, wire: Wire, first: Envelope) -> Result
         | Payload::PeerGetAppInfoRequest(_)
         | Payload::PeerFocusAppRequest(_)
         | Payload::PeerAttachRequest(_)
+        | Payload::PeerDetachRequest(_)
         | Payload::PeerExecuteRequest(_) => reject(wire, first.request_id, "peer protocol requires TLS 1.3").await,
         _ => anyhow::bail!("expected a Bridge registration"),
     }
@@ -129,7 +130,25 @@ async fn execution_connection(
                 next = receiver.recv() => { if let Some(message) = next { wire.send(message).await?; } else { break; } },
                 next = read_envelope(&mut wire) => {
                     let message = next.context("execution channel closed")?;
-                    executions::receive(&backend, &req.session_id, message)?;
+                    match message.payload {
+                        Some(Payload::SessionStateUpdate(update)) => {
+                            let (next_state, reason, orphaned) = backend
+                                .0
+                                .state
+                                .lock()
+                                .unwrap()
+                                .update_session_state(&req.session_id, update);
+                            if !orphaned.is_empty() {
+                                if next_state == SessionState::Lost {
+                                    executions::fail_session_lost(orphaned, reason);
+                                } else {
+                                    executions::fail_disconnected(orphaned);
+                                }
+                            }
+                        }
+                        Some(Payload::Ack(_)) => {}
+                        _ => executions::receive(&backend, &req.session_id, message)?,
+                    }
                 }
             }
         }

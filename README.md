@@ -36,15 +36,17 @@ Load the appropriate Bridge in the application you want to control. Follow the [
 flint apps --json
 ```
 
-apps lists host applications in one place: instances connected to the backend and supported processes discovered on this machine. An entry has a `registration` while its Bridge is connected, whose `execution_ready` is true once it can run code, and a `candidate` when discovery recognizes its process on this machine, whose `attachable` says whether attach can inject a Bridge. Discovery alone does not establish a connection. Process operations such as attach take an entry's `pid`; submitting code takes its `instance_id`.
+apps lists host applications in one place: instances connected to the backend and supported processes discovered on this machine. An entry has a `registration` while its Bridge is connected, exposing `execution_ready` (true when the execution channel is connected and the execution session is `ready` or `busy`), `session_state` (`starting`, `ready`, `busy`, `lost`, or `closed`), and `session_reason` when lost. It also has a `candidate` when discovery recognizes its process on this machine, whose `attachable` says whether attach can connect a Bridge. Discovery alone does not establish a connection. Process operations such as attach take an entry's `pid`; execution and detach take its `instance_id`.
 
-Alternatively, on Windows, attach injects the Bridge into a running host so it connects without loading any flint code yourself:
+Alternatively, on Windows, attach starts a Bridge (by in-process injection or a supervised Companion) and ensures a usable execution session:
 
 ```text
 flint attach --pid <pid>
+flint attach --pid <pid> --force
+flint detach --instance-id <instance-id>
 ```
 
-attach starts a Bridge inside the process and prints its apps entry once it connects. A host process runs at most one Bridge. Attaching to an existing Bridge applies the requested settings. Use the ID returned by attach for subsequent requests; it remains stable for the host process's lifetime. Pass `--host-kind` for a process discovery does not classify (such as a plain Python interpreter), and `--name` to label the instance. For supported hosts, in-host loading, and host-specific behavior, follow the Bridge guides above.
+attach ensures the target process has a usable execution session and prints its apps entry. A host process runs at most one Bridge. When a Bridge is already attached, attach restarts a `lost` or `closed` session, applies updated settings when `ready`, or returns immediately without changing settings when `busy`. Pass `--force` to detach any existing Bridge/session first (including while `busy` or stuck). `flint detach` ends the execution session and disconnects or reclaims the Bridge without killing the host application (abandoning any in-flight execution and succeeding idempotently when already detached). Use the ID returned by attach for subsequent requests; it remains stable for the host process's lifetime. Pass `--host-kind` for a process discovery does not classify (such as a plain Python interpreter), and `--name` to label the instance. For supported hosts, in-host loading, and host-specific behavior, follow the Bridge guides above.
 
 ### Connect from another machine
 
@@ -74,7 +76,7 @@ Submit code understood by the selected instance; the example above uses Python. 
 
 Reuse a workflow ID to group related executions. Omitting `--workflow-id` on `flint exec` appends to the built-in `default` (`Quick Run`) workflow, which is created lazily on first use and shared with desktop Quick Run.
 
-`exec` waits for completion by default and includes `stdout` and `stderr` in its response once finished (including when finishing within `--timeout`). With `-d` / `--detach`, it returns `RUNNING` after submission; exit code 0 means the backend accepted the task. With `--timeout <duration>` (mutually exclusive with `-d`, must be `> 0`), it waits up to that bound and returns `RUNNING` with `"timed_out": true` and exit code `124` without terminating host execution. Query an execution with `flint exec get` (`--workflow-id` defaults to `default`) to inspect async or timed-out runs, or pass `--view full` to include source code.
+`exec` waits for completion by default and includes `stdout` and `stderr` in its response once finished (including when finishing within `--timeout`). With `-d` / `--detach`, it returns `RUNNING` after submission; exit code 0 means the backend accepted the task. With `--timeout <duration>` (mutually exclusive with `-d`, must be `> 0`), it bounds only how long the client waits, returning `RUNNING` with `"timed_out": true` and exit code `124` without interrupting host execution. Flint does not promise interrupting host main-thread scripts; to recover from a stuck execution or lost host loop, use `flint detach --instance-id <id>` or `flint attach --pid <pid> --force`. Query an execution with `flint exec get` (`--workflow-id` defaults to `default`) to inspect async or timed-out runs, or pass `--view full` to include source code.
 
 ## Built-in Node shell & LAN remote assistance
 

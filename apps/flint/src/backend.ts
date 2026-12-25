@@ -1,8 +1,9 @@
-import { commands, events, type ExecutionView, type Failure, type Snapshot } from "./generated/bindings.js";
+import { commands, events, type ExecutionView, type Failure, type Snapshot_Serialize } from "./generated/bindings.js";
 
 export type {
-  App,
+  App_Serialize as App,
   CreateRemoteInviteResponse,
+  DetachResponse,
   ExecuteResponse_Serialize as ExecuteResponse,
   ExecutionStatus,
   ExecutionView,
@@ -14,7 +15,8 @@ export type {
   PeerState,
   PingResponse as BackendStatus,
   RemoteActivityEntry,
-  Snapshot,
+  SessionState,
+  Snapshot_Serialize as Snapshot,
   GetAppInfoResponse_Serialize as AppInfo,
   Execution_Serialize as Execution,
   Workflow_Serialize as Workflow,
@@ -87,6 +89,10 @@ export function attachApp(pid: number, nodeId: string | null = null) {
   return withFailure(commands.attach(pid, nodeId));
 }
 
+export function detachApp(instanceId: string, nodeId: string | null = null) {
+  return withFailure(commands.detach(instanceId, nodeId));
+}
+
 export function readNodes() {
   return withFailure(commands.nodes());
 }
@@ -138,9 +144,9 @@ export function activateTitleBar() {
   return withFailure(commands.activateTitleBar());
 }
 
-let previousSnapshot: Snapshot | undefined;
+let previousSnapshot: Snapshot_Serialize | undefined;
 
-export async function readSnapshot(): Promise<Snapshot> {
+export async function readSnapshot(): Promise<Snapshot_Serialize> {
   const next = await withFailure(commands.snapshot());
   // Unchanged global status must not rerender every page on each heartbeat poll.
   if (previousSnapshot && JSON.stringify(previousSnapshot) === JSON.stringify(next)) return previousSnapshot;

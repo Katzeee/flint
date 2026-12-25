@@ -199,16 +199,10 @@ pub(super) fn dispatch_local(
     if owner_peer.is_some() && !apps::is_local_registration(&session.registration) {
         return Err(Failure::new(FailureCode::InstanceOffline));
     }
-    let Some(sender) = session.sender.clone() else {
-        return Err(Failure::with_message(
-            FailureCode::InstanceOffline,
-            "the execution channel is not ready",
-        ));
-    };
     let session_id = session_id.clone();
-    if state.jobs.values().any(|j| j.session_id == session_id) {
-        return Err(Failure::new(FailureCode::InstanceBusy));
-    }
+    let has_active_job = state.jobs.values().any(|j| j.session_id == session_id);
+    check_session_usable(session, has_active_job)?;
+    let sender = session.sender.clone().unwrap();
     let command = HostExecuteRequest { code, filename };
     state.jobs.insert(
         request_id.clone(),
@@ -231,6 +225,51 @@ pub(super) fn dispatch_local(
     Ok(())
 }
 
+fn format_lost_reason(reason: Option<&Failure>) -> String {
+    match reason {
+        Some(reason) if !reason.message.is_empty() => {
+            if reason.code.is_empty() || reason.code == FailureCode::HostSessionLost.as_str() {
+                reason.message.clone()
+            } else {
+                format!("{} ({})", reason.message, reason.code)
+            }
+        }
+        Some(reason) if !reason.code.is_empty() => reason.code.clone(),
+        _ => FailureCode::HostSessionLost.description().to_owned(),
+    }
+}
+
+fn check_session_usable(session: &state::Session, has_active_job: bool) -> Result<(), Failure> {
+    if session.sender.is_none() {
+        return Err(Failure::with_message(
+            FailureCode::InstanceOffline,
+            "the execution channel is not ready",
+        ));
+    }
+    match session.session_state {
+        SessionState::Starting => Err(Failure::with_message(
+            FailureCode::InstanceOffline,
+            "execution session is starting",
+        )),
+        SessionState::Lost => Err(Failure::with_message(
+            FailureCode::HostSessionLost,
+            format_lost_reason(session.session_reason.as_ref()),
+        )),
+        SessionState::Closed => Err(Failure::with_message(
+            FailureCode::InstanceOffline,
+            "execution session is closed",
+        )),
+        SessionState::Busy => Err(Failure::new(FailureCode::InstanceBusy)),
+        SessionState::Ready => {
+            if has_active_job {
+                Err(Failure::new(FailureCode::InstanceBusy))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
 fn check_local_ready(backend: &BackendHandle, instance_id: &str, is_shell: bool) -> Result<(), Failure> {
     let state = backend.0.state.lock().unwrap();
     if state.stopping {
@@ -248,16 +287,8 @@ fn check_local_ready(backend: &BackendHandle, instance_id: &str, is_shell: bool)
     let Some((session_id, session)) = state.session_for_instance(instance_id) else {
         return Err(Failure::new(FailureCode::InstanceOffline));
     };
-    if session.sender.is_none() {
-        return Err(Failure::with_message(
-            FailureCode::InstanceOffline,
-            "the execution channel is not ready",
-        ));
-    }
-    if state.jobs.values().any(|j| j.session_id == *session_id) {
-        return Err(Failure::new(FailureCode::InstanceBusy));
-    }
-    Ok(())
+    let has_active_job = state.jobs.values().any(|j| j.session_id == *session_id);
+    check_session_usable(session, has_active_job)
 }
 
 /// Validates availability before persisting a workflow entry, then submits execution.
@@ -350,6 +381,18 @@ pub(super) fn fail_disconnected(jobs: Vec<Job>) {
             status: ExecutionStatus::Failed as i32,
             traceback: None,
             error: Some(Failure::new(FailureCode::ExecutionDisconnected)),
+        };
+        job.sink.on_finish(response);
+    }
+}
+
+pub(super) fn fail_session_lost(jobs: Vec<Job>, reason: Option<Failure>) {
+    let message = format_lost_reason(reason.as_ref());
+    for job in jobs {
+        let response = HostExecuteResponse {
+            status: ExecutionStatus::Failed as i32,
+            traceback: None,
+            error: Some(Failure::with_message(FailureCode::HostSessionLost, message.clone())),
         };
         job.sink.on_finish(response);
     }

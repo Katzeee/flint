@@ -96,9 +96,18 @@ message PeerAttachRequest {
   uint32 pid = 1;
   optional string host_kind = 2;
   optional string name = 3;
+  bool force = 4;
 }
 message PeerAttachResponse {
   App app = 1;
+}
+
+message PeerDetachRequest {
+  string instance_id = 1;
+}
+message PeerDetachResponse {
+  string instance_id = 1;
+  bool detached = 2;
 }
 
 // Initiator -> helper execution request; the helper streams 0..N ExecutionOutputUpdate

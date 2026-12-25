@@ -19,7 +19,7 @@ A host application as listed by Flint: its registration, its discovered process,
 _Avoid_: Instance for the listed application; an instance is its identity.
 
 **Host runtime**:
-The interpreter or managed runtime inside a host application that executes submitted code (such as CPython, Mono, or Lua). Its version is reported by a connected instance; a host adapter declares it on `ExecutionCapabilities` when it differs from the Bridge's own platform runtime.
+The interpreter or managed runtime inside a host application that executes submitted code (such as CPython, Mono, or Lua). Its version is reported by a connected instance; a host adapter declares it on `ExecutionSession` when it differs from the Bridge's own platform runtime.
 _Avoid_: Runtime without qualification.
 
 **Companion environment**:
@@ -45,10 +45,11 @@ The backend address (IP or domain name), optional port, instance name, and optio
 The per-user secret that every Bridge registration must present; the backend rejects a registration without the exact token, whatever address it comes from. It lives in the user's local data directory and is shared by every backend of that user, including isolated test runtimes. A Bridge whose host settings carry no token presents this machine's token, so only a Bridge on another machine needs it configured.
 
 **Bridge core**:
-The shared native component of a Bridge that owns its connection, registration, heartbeat, framing, and reconnection behavior. It orchestrates each execution's preparation, invocation, cancellation, and result through the host's execution capabilities; the host runtime executes the code. It holds a process-wide claim so a host process runs at most one Bridge.
+The shared native component of a Bridge that owns its connection, registration, heartbeat, framing, reconnection, and execution session state. It orchestrates each execution's preparation, invocation, cancellation, abandonment, and result through the host's execution binding; the host runtime executes the code. It holds a process-wide claim so a host process runs at most one Bridge.
 
-**Execution capabilities**:
-The host-specific part of execution that a host adapter supplies to the Bridge core: a scheduler that runs the core's callbacks on the thread where the host executes code, an executor that prepares and runs submitted code in the host runtime (reporting target-runtime failures with `ExecutionError` when forwarding non-platform code), and an optional target `runtime_version` when the executed runtime differs from the Bridge's own platform. When and whether each step happens, and how its outcome is reported, belong to the core.
+**Execution session**:
+The live binding through which a Bridge accepts and runs user code in a host instance, orthogonal to both the OS process (*Instance*) and the transport connection (*Bridge session*). Its state machine is `Starting -> Ready <-> Busy`, with `Ready` or `Busy` able to enter `Lost(reason)` and explicit teardown entering `Closed`. `Busy` means `Ready` with one in-flight execution, so `execution_ready` is true when the execution channel is connected and the execution session is `Ready` or `Busy`, and false for `Starting`, `Lost`, and `Closed`. Reconnecting a Bridge never auto-recovers a `Lost` session; recovery requires explicit `restart_session` (via `flint attach`) or `detach`. In platform libraries (`ExecutionSession`), it bundles `runtime_version`, `state`, `prepare`/`submit`, `on_lost`, and `close()` (plus optional `cancel` only for interruptible executors); in-process hosts and Wwise use the default Bridge-scoped implementation.
+_Avoid_: Bridge session or Instance for this execution-readiness lifetime.
 
 **Execution coordinator**:
 The part of the Bridge core that coordinates scheduling, preparation, invocation, cancellation, and completion of an execution through its execution binding.
@@ -59,17 +60,20 @@ The host-supplied ABI structure containing the context and functions the Bridge 
 _Avoid_: Host, callbacks for the binding as a whole.
 
 **Execution adapter**:
-The platform component that connects an execution binding to the host's executor and scheduler, translating language values, asynchronous completions, and object lifetimes.
+The platform component that connects an execution binding to the host's `ExecutionSession`, translating language values, asynchronous completions, session state/loss reports, and object lifetimes.
 
 **Prepared result**:
 The host-runtime value produced by preparing an execution request and supplied to its run step. It carries the code or resources the executor needs to run that request.
 
 **Bridge manager**:
-The platform component that creates, reuses, configures, and releases a host's Bridge using the host's execution capabilities. It manages Bridge resources; connection policy belongs to the Bridge core.
+The platform component that creates, reuses, configures, restarts sessions on, detaches, and releases a host's Bridge using the host's `ExecutionSession` factory. It manages Bridge and session resources; connection and execution-state policy belong to the Bridge core.
 
 **Attach**:
-Starting a Bridge for a running host process from outside, either by injecting the Bridge into the host process (`inject`) or by launching a backend-supervised Companion Bridge process bound to the target host PID (`companion`). Both paths connect a standard Bridge under the host's instance ID; attaching to a target whose Bridge it can reach applies the new settings to that Bridge in place and reports any failure back to the requester. In a host whose scripting domain reloads, such as the Unity Editor, an attached Bridge returns after each reload until it is explicitly disconnected.
+Ensuring a running host process has a Bridge with a usable execution session, either by injecting the Bridge into the host process (`inject`) or by launching a backend-supervised Companion Bridge process bound to the target host PID (`companion`). If the instance has no Bridge, attach creates one; if its session is `Lost` or `Closed`, attach restarts the session; if `Ready`, attach applies the requested settings in place; if `Busy`, attach succeeds without altering settings. Passing `--force` detaches any existing Bridge/session before attaching (including while `Busy`). In a host whose scripting domain reloads, such as the Unity Editor, an attached Bridge returns after each reload until it is explicitly disconnected or detached.
 _Avoid_: Inject for the whole operation; injection is only one attach strategy.
+
+**Detach**:
+Explicitly ending an instance's execution session and disconnecting or reclaiming its Bridge (reclaiming a Companion subprocess, or instructing an in-process Bridge to abandon in-flight work, close its session, stop, and release its process claim) without terminating the host application process. Any in-flight execution is abandoned and late host callbacks are discarded. Detaching an instance with no Bridge or session succeeds idempotently.
 
 **Host layout**:
 A host's declaration of which embedded Bridge files it needs and where each goes, for one use: installing the Bridge by the host's own mechanism, or attaching it. The installed form is a Bridge package in the host's native format, such as a Maya module or a UPM package.
@@ -94,7 +98,7 @@ _Avoid_: Last error, for an obstacle or for any failure in general.
 A request to a Bridge, or to start one, that was refused without changing any state, such as settings refused while host code executes or a Bridge that could not be created. Its reason returns to whoever made the request and never appears as a connection obstacle.
 
 **Host adapter**:
-The host-side code that supplies its application's execution capabilities, along with its startup, settings storage, and teardown.
+The host-side code that supplies its application's `ExecutionSession`, along with its startup, settings storage, and teardown.
 
 **Backend**:
 The single local service for the current user that accepts control commands and Bridge connections, discovers, inspects, focuses, and attaches the host applications on its machine, coordinates executions, and owns workflow records. CLI sessions and the desktop reuse this service independently of their working directory. Bridges on other machines may register with it; only this machine controls it.
@@ -115,11 +119,11 @@ One lifetime of a host application process, identified by an instance ID that re
 _Avoid_: Session for this process identity.
 
 **Connected instance**:
-An instance whose Bridge has a current registration with a backend. It is ready to execute when that registration's execution channel is connected.
+An instance whose Bridge has a current registration with a backend. Its `execution_ready` flag is true when both its execution channel is connected and its execution session is in a usable state (`Ready` or `Busy`).
 
 **Bridge session**:
-A transient registration of an instance's Bridge with a backend, identified by a session ID and shared by its heartbeat and execution channels. Each registration creates a new session; a replacement registration for the same instance retires its previous session on that backend.
-_Avoid_: Instance for a registration's lifetime.
+A transient transport registration of an instance's Bridge with a backend, identified by a session ID and shared by its heartbeat and execution channels. Each registration creates a new Bridge session; a replacement registration for the same instance retires its previous Bridge session on that backend. A Bridge session is distinct from an *Execution session*: reconnecting a Bridge does not recover a `Lost` execution session.
+_Avoid_: Instance or Execution session for a transport registration's lifetime.
 
 **Control client**:
 The component of the CLI and desktop that sends a command to the backend and receives its response. It is separate from the host-side Bridge.

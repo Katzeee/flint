@@ -116,6 +116,7 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
         .type_attribute(".", "#[derive(serde::Serialize, serde::Deserialize)]")
         .type_attribute(".", "#[cfg_attr(feature = \"typescript\", derive(specta::Type))]")
         .enum_attribute("ExecutionStatus", "#[serde(rename_all = \"snake_case\")]")
+        .enum_attribute("SessionState", "#[serde(rename_all = \"snake_case\")]")
         .enum_attribute("ExecutionView", "#[serde(rename_all = \"snake_case\")]")
         .enum_attribute("PeerState", "#[serde(rename_all = \"snake_case\")]")
         .enum_attribute("GetAppInfoResponse.preview", "#[serde(rename_all = \"snake_case\")]")
@@ -153,7 +154,27 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
                 "#[serde(with = \"serde_with::As::<serde_with::TryFromInto<PeerState>>\")]",
             );
     }
+    for session_state in [
+        "Registration.session_state",
+        "RegisterInstance.session_state",
+        "SessionStateUpdate.state",
+    ] {
+        config
+            .field_attribute(
+                session_state,
+                "#[cfg_attr(feature = \"typescript\", specta(type = SessionState))]",
+            )
+            .field_attribute(
+                session_state,
+                "#[serde(with = \"serde_with::As::<serde_with::TryFromInto<SessionState>>\")]",
+            );
+    }
     for optional in [
+        "Registration.session_reason",
+        "RegisterInstance.session_reason",
+        "SessionStateUpdate.reason",
+        "SessionStateUpdate.runtime_version",
+        "CloseBridge.reason",
         "ExecuteResponse.stdout",
         "ExecuteResponse.stderr",
         "ExecuteResponse.traceback",

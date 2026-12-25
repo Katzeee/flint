@@ -4,8 +4,8 @@
 use super::*;
 use flint_contracts::{
     protocol::{
-        Failure, PeerAttachRequest, PeerAttachResponse, PeerFocusAppRequest, PeerFocusAppResponse,
-        PeerGetAppInfoRequest, PeerGetAppInfoResponse, PeerListAppsRequest, PeerListAppsResponse,
+        Failure, PeerAttachRequest, PeerAttachResponse, PeerDetachRequest, PeerDetachResponse, PeerFocusAppRequest,
+        PeerFocusAppResponse, PeerGetAppInfoRequest, PeerGetAppInfoResponse, PeerListAppsRequest, PeerListAppsResponse,
     },
     remote::PEER_LIST_APPS_TIMEOUT,
 };
@@ -15,6 +15,7 @@ pub(super) enum PeerCommand {
     GetAppInfo(PeerGetAppInfoRequest),
     FocusApp(PeerFocusAppRequest),
     Attach(PeerAttachRequest),
+    Detach(PeerDetachRequest),
 }
 
 impl PeerCommand {
@@ -24,6 +25,7 @@ impl PeerCommand {
             Payload::PeerGetAppInfoRequest(req) => Ok(Self::GetAppInfo(req)),
             Payload::PeerFocusAppRequest(req) => Ok(Self::FocusApp(req)),
             Payload::PeerAttachRequest(req) => Ok(Self::Attach(req)),
+            Payload::PeerDetachRequest(req) => Ok(Self::Detach(req)),
             other => Err(Box::new(other)),
         }
     }
@@ -34,6 +36,7 @@ impl PeerCommand {
             Self::GetAppInfo(req) => Payload::PeerGetAppInfoRequest(req),
             Self::FocusApp(req) => Payload::PeerFocusAppRequest(req),
             Self::Attach(req) => Payload::PeerAttachRequest(req),
+            Self::Detach(req) => Payload::PeerDetachRequest(req),
         }
     }
 
@@ -47,7 +50,7 @@ impl PeerCommand {
                     "apps"
                 }
             }
-            Self::Attach(_) => "attach",
+            Self::Attach(_) | Self::Detach(_) => "attach",
         }
     }
 
@@ -59,7 +62,7 @@ impl PeerCommand {
     /// Audit log `(action, pid)` for user-initiated PID operations on the helper node.
     pub(super) fn audit_pid(&self) -> Option<(&'static str, u32)> {
         match self {
-            Self::ListApps(_) => None,
+            Self::ListApps(_) | Self::Detach(_) => None,
             Self::GetAppInfo(req) => Some((if req.preview { "preview" } else { "info" }, req.pid)),
             Self::FocusApp(req) => Some(("focus", req.pid)),
             Self::Attach(req) => Some(("attach", req.pid)),
@@ -69,7 +72,7 @@ impl PeerCommand {
     pub(super) fn timeout(&self, base: Duration) -> Duration {
         match self {
             Self::ListApps(_) => PEER_LIST_APPS_TIMEOUT,
-            Self::GetAppInfo(_) | Self::FocusApp(_) => base,
+            Self::GetAppInfo(_) | Self::FocusApp(_) | Self::Detach(_) => base,
             Self::Attach(_) => base + Duration::from_secs(5),
         }
     }
@@ -85,9 +88,15 @@ impl PeerCommand {
             Self::FocusApp(req) => apps::focus_local(backend, req.pid)
                 .await
                 .map(|()| Payload::PeerFocusAppResponse(PeerFocusAppResponse {})),
-            Self::Attach(req) => apps::attach_local(backend, req.pid, req.host_kind, req.name)
+            Self::Attach(req) => apps::attach_local(backend, req.pid, req.host_kind, req.name, req.force)
                 .await
                 .map(|app| Payload::PeerAttachResponse(PeerAttachResponse { app: Some(app) })),
+            Self::Detach(req) => apps::detach_local(backend, req.instance_id).await.map(|resp| {
+                Payload::PeerDetachResponse(PeerDetachResponse {
+                    instance_id: resp.instance_id,
+                    detached: resp.detached,
+                })
+            }),
         }
     }
 }

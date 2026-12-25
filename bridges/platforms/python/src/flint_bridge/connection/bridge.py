@@ -1,5 +1,6 @@
-"""A host's Bridge: its native core and the scheduler it runs callbacks on."""
+"""A host's Bridge: its native core and active ExecutionSession."""
 
+import _thread
 import platform
 import time
 from .native_core import NativeCore
@@ -19,7 +20,7 @@ def _settings_payload(address, port, name, token):
 class Bridge:
     def __init__(
         self,
-        capabilities,
+        session,
         host,
         address,
         port,
@@ -30,17 +31,22 @@ class Bridge:
         target=None,
     ):
         self.host = host
-        self._scheduler = capabilities.scheduler
+        self._session = session
         self._core = None
         self._on_shutdown = on_shutdown
         self._in_shutdown = False
         self._unregister_shutdown = None
-        runtime_version = capabilities.runtime_version or _default_runtime_version()
+        self._stop_lock = _thread.allocate_lock()
+        self._stop_listeners = []
+        self._stopped_fired = False
+        runtime_version = session.runtime_version or _default_runtime_version()
         config = {
             "host": host,
             "settings": _settings_payload(address, port, name, token),
             "runtime_version": runtime_version,
         }
+        if session.state in ("starting", "ready"):
+            config["initial_session_state"] = session.state
         if target is not None:
             config["target"] = {
                 "pid": int(target["pid"]),
@@ -49,11 +55,22 @@ class Bridge:
         try:
             if register_shutdown is not None:
                 self._unregister_shutdown = register_shutdown(self._handle_shutdown)
-            self._core = NativeCore(config, capabilities)
+            self._core = NativeCore(config, session)
+            self._core.set_stop_callback(self._fire_stop_listeners)
         except BaseException:
             self._release_shutdown()
-            self._scheduler.close()
+            self._session.close()
             raise
+
+    def _fire_stop_listeners(self):
+        with self._stop_lock:
+            if self._stopped_fired:
+                return
+            self._stopped_fired = True
+            listeners = list(self._stop_listeners)
+            self._stop_listeners.clear()
+        for listener in listeners:
+            listener()
 
     def _handle_shutdown(self):
         if self._core is None or self._on_shutdown is None:
@@ -98,9 +115,37 @@ class Bridge:
     def busy(self):
         return self._core.busy
 
+    @property
+    def stopped(self):
+        return self._core is None or self._core.stopped
+
+    @property
+    def session(self):
+        return self._session
+
+    def on_stop(self, callback):
+        """Invoke `callback` once when the core stops asynchronously (target exit or backend detach)."""
+        fire_now = False
+        with self._stop_lock:
+            if self._stopped_fired:
+                fire_now = True
+            else:
+                self._stop_listeners.append(callback)
+        if fire_now:
+            callback()
+
     def on_target_exit(self, callback):
-        """Invoke `callback` once if the core stops asynchronously (e.g. watched target exits)."""
-        self._core.set_stop_callback(callback)
+        """Alias for `on_stop`."""
+        self.on_stop(callback)
+
+    def on_session_event(self, callback):
+        """Invoke `callback` when the active execution session reports state changes."""
+        return self._core.on_session_event(callback)
+
+    def replace_session(self, new_session):
+        """Replace the active ExecutionSession without recreating the Bridge."""
+        self._core.replace_session(new_session)
+        self._session = new_session
 
     @property
     def status(self):
@@ -120,7 +165,17 @@ class Bridge:
             return False
         self._core.destroy()
         self._release_shutdown()
-        self._scheduler.close()
+        self._session.close()
+        return True
+
+    def detach(self, reason="detached"):
+        """Abandon any in-flight execution, close the session, and destroy the Bridge."""
+        if self._core is not None:
+            self._core.abandon(reason)
+            self._core.stop()
+            self._core.destroy()
+        self._release_shutdown()
+        self._session.close()
         return True
 
     def _force_reconnect(self):

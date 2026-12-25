@@ -23,8 +23,12 @@ message Registration {
   string name = 1;
   string runtime_version = 2;
   string bridge_version = 3;
-  // The execution channel is connected; this does not mean the instance is idle.
+  // True when the execution channel is connected and the execution session is Ready or Busy
+  // (usable for execution; this does not mean the instance is idle). Starting, Lost, and Closed are false.
   bool execution_ready = 4;
+  SessionState session_state = 5;
+  // Present when session_state is LOST (or CLOSED with a diagnostic reason).
+  Failure session_reason = 6;
 }
 message Candidate {
   string executable = 1;
@@ -93,9 +97,22 @@ message AttachRequest {
   optional string name = 3;
   // Defaults to "local" when omitted.
   optional string node_id = 4;
+  // When true, detaches any existing Bridge/session before attaching.
+  bool force = 5;
 }
-// Sent once the injected Bridge registers.
+// Sent once the Bridge registers with a usable execution session.
 message AttachResponse { App app = 1; }
+
+message DetachRequest {
+  string instance_id = 1;
+  // Defaults to "local" when omitted.
+  optional string node_id = 2;
+}
+message DetachResponse {
+  string instance_id = 1;
+  // True when a Bridge or Companion was detached; false when already detached (idempotent).
+  bool detached = 2;
+}
 
 message StartWorkflowRequest {
   string name = 1;

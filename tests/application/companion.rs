@@ -295,7 +295,7 @@ fn external_companion_plugin_prepare_attach_execute_reconfigure_and_cleanup() ->
         "reconfigure must preserve Python state in the same companion process"
     );
 
-    // 5b. Re-attaching while host code is executing must fail cleanly without killing the Companion.
+    // 5b. Re-attaching while host code is executing succeeds without modifying settings or killing the Companion.
     let release = app.directory.join("release-busy-companion");
     let busy_code = format!(
         "import time\nfrom pathlib import Path\nprint('companion-busy', flush=True)\nwhile not Path({}).exists():\n    time.sleep(0.05)",
@@ -319,7 +319,18 @@ fn external_companion_plugin_prepare_attach_execute_reconfigure_and_cleanup() ->
             .as_str()
             .is_some_and(|out| out.contains("companion-busy")))
     })?;
-    let busy_refused = call_with_env(
+    // During Busy, execution_ready remains true and session_state is "busy".
+    let busy_apps = app.call("apps", &["--host", "mock_companion"], 0)?;
+    let busy_a = busy_apps["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["instance_id"] == id_a)
+        .expect("busy instance listed");
+    assert_eq!(busy_a["registration"]["execution_ready"], true, "{busy_a}");
+    assert_eq!(busy_a["registration"]["session_state"], "busy", "{busy_a}");
+
+    let busy_attach = call_with_env(
         "attach",
         &[
             "--pid",
@@ -327,23 +338,21 @@ fn external_companion_plugin_prepare_attach_execute_reconfigure_and_cleanup() ->
             "--host-kind",
             "mock_companion",
             "--name",
-            "AlphaRenamed",
+            "ShouldNotApplyWhileBusy",
         ],
-        1,
+        0,
     )?;
-    assert_eq!(busy_refused["error"]["code"], "attach_failed", "{busy_refused}");
-    assert!(
-        busy_refused["error"]["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("executing host code"),
-        "expected busy refusal: {busy_refused}"
+    assert_eq!(busy_attach["instance_id"], id_a);
+    assert_eq!(
+        busy_attach["registration"]["name"], "AlphaRenamed",
+        "attach while Busy must succeed without altering settings: {busy_attach}"
     );
+    assert_eq!(busy_attach["registration"]["execution_ready"], true);
     fs::write(&release, b"go")?;
     wait_until(Duration::from_secs(15), || {
         Ok(app.details(&wf, &busy_exec, 0)?["status"] == "succeeded")
     })?;
-    // After busy execution finishes, the same Companion process must still answer re-attach.
+    // After busy execution finishes, the same Companion process still applies new settings.
     let after_busy = call_with_env(
         "attach",
         &[
@@ -540,5 +549,271 @@ fn companion_custom_executor_reports_runtime_assets_and_structured_error() -> Re
 
     app.call("stop", &[], 0)?;
     assert!(target.0.try_wait()?.is_none());
+    Ok(())
+}
+
+/// Install a Companion plugin with a file-controlled ExecutionSession for testing idle Lost,
+/// execution-time Lost, restart_session recovery, detach, and attach --force.
+fn install_session_lifecycle_plugin(app: &App, control_dir: &Path) -> Result<()> {
+    let dir = app.directory.join("plugins").join("hosts").join("mock_session");
+    fs::create_dir_all(dir.join("python"))?;
+    fs::write(
+        dir.join("host.toml"),
+        r#"
+id = "mock_session"
+display_name = "Mock Session"
+
+[attach]
+mode = "companion"
+env = "python"
+python_dir = "python"
+"#,
+    )?;
+    let control_dir_json = serde_json::json!(control_dir.to_string_lossy().as_ref());
+    fs::write(
+        dir.join("python").join("__init__.py"),
+        format!(
+            r#"
+import os
+from pathlib import Path
+import threading
+import time
+from flint_bridge import BridgeManager, ExecutionError, ExecutionSession
+from flint_bridge.execution.scheduling import WorkerThread
+
+CONTROL_DIR = Path({control_dir_json})
+_COUNTER = 0
+
+
+class ControllableSession(ExecutionSession):
+    def __init__(self, generation):
+        super().__init__(scheduler=WorkerThread(), runtime_version=f"MockSession v{{generation}}")
+        self.generation = generation
+        self._closed = threading.Event()
+        self._lost = threading.Event()
+        self._monitor = threading.Thread(target=self._watch, daemon=True)
+        self._monitor.start()
+
+    def _watch(self):
+        idle_flag = CONTROL_DIR / f"lose-gen-{{self.generation}}"
+        while not self._closed.wait(0.03):
+            if idle_flag.is_file():
+                try:
+                    reason = idle_flag.read_text(encoding="utf-8").strip() or "simulated_loss"
+                    idle_flag.unlink()
+                except OSError:
+                    reason = "simulated_loss"
+                self._lost.set()
+                self._mark_lost("mock_session_lost", reason)
+                return
+
+    def submit(self, request, out, err):
+        code = request["code"].strip()
+        if code == "info":
+            out.write(f"gen={{self.generation}} pid={{os.getpid()}}\n")
+            return
+        if code == "hang":
+            out.write(f"hung-gen-{{self.generation}}\n")
+            while not self._closed.wait(0.05):
+                if self._lost.is_set():
+                    raise ExecutionError("lost during hang", code="host_session_lost")
+            return
+        if code == "lose_mid_exec":
+            out.write("before-loss\n")
+            self._lost.set()
+            self._mark_lost("mock_session_lost", "died mid execution")
+            raise ExecutionError("died mid execution", code="host_session_lost")
+        out.write(f"ok:{{code}}\n")
+
+    def close(self):
+        self._closed.set()
+        super().close()
+
+
+def create_manager(target):
+    def create_session():
+        global _COUNTER
+        _COUNTER += 1
+        return ControllableSession(_COUNTER)
+
+    return BridgeManager("mock_session", create_session=create_session, dispatch_initialization=lambda cb: cb())
+"#
+        ),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn companion_session_lost_recovery_detach_and_force_attach() -> Result<()> {
+    let app = App::new();
+    let py = base_python()?;
+    let control_dir = app.directory.join("session-ctrl");
+    fs::create_dir_all(&control_dir)?;
+    install_session_lifecycle_plugin(&app, &control_dir)?;
+
+    let mut target = start_mock_target(&app, &py, "SessionLife")?;
+    let pid = target.0.id();
+
+    let call_with_env = |name: &str, args: &[&str], expected: i32| -> Result<Value> {
+        let mut cmd = app.command(name);
+        cmd.args(args).env("FLINT_PYTHON", &py);
+        let output = run(&mut cmd, Duration::from_secs(60), None)?;
+        anyhow::ensure!(
+            output.status.code() == Some(expected),
+            "{name} {args:?}: expected exit {expected}, got {}\nstdout: {}\nstderr: {}",
+            output.status,
+            output.stdout,
+            output.stderr
+        );
+        serde_json::from_str(&output.stdout).with_context(|| format!("invalid JSON: {}", output.stdout))
+    };
+
+    call_with_env("start", &[], 0)?;
+    let attached = call_with_env(
+        "attach",
+        &[
+            "--pid",
+            &pid.to_string(),
+            "--host-kind",
+            "mock_session",
+            "--name",
+            "Sess",
+        ],
+        0,
+    )?;
+    let instance_id = attached["instance_id"].as_str().unwrap().to_owned();
+    assert_eq!(attached["registration"]["execution_ready"], true);
+    assert_eq!(attached["registration"]["session_state"], "ready");
+    assert_eq!(attached["registration"]["runtime_version"], "MockSession v1");
+
+    let wf = app.workflow("SessionLifecycle")?;
+    let r1 = app.execute(&instance_id, &wf, "info", 0)?;
+    let d1 = app.details(&wf, &r1, 0)?;
+    let gen1_out = d1["stdout"].as_str().unwrap().trim().to_owned();
+    assert!(gen1_out.starts_with("gen=1 pid="), "{gen1_out}");
+
+    // 1. Idle Lost: apps reports execution_ready=false + reason, exec rejects early, attach recovers via restart_session.
+    fs::write(control_dir.join("lose-gen-1"), b"idle heartbeat lost")?;
+    wait_until(Duration::from_secs(10), || {
+        let apps = app.call("apps", &["--host", "mock_session"], 0)?;
+        let Some(entry) = apps["apps"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|e| e["instance_id"] == instance_id))
+        else {
+            return Ok(false);
+        };
+        Ok(entry["registration"]["session_state"] == "lost"
+            && entry["registration"]["execution_ready"] == false
+            && entry["registration"]["session_reason"]["code"] == "mock_session_lost")
+    })?;
+
+    let rejected = app.call(
+        "exec",
+        &["--instance-id", &instance_id, "--workflow-id", &wf, "--code", "info"],
+        1,
+    )?;
+    assert_eq!(rejected["error"]["code"], "host_session_lost", "{rejected}");
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("idle heartbeat lost"),
+        "{rejected}"
+    );
+
+    let recovered = call_with_env("attach", &["--pid", &pid.to_string(), "--host-kind", "mock_session"], 0)?;
+    assert_eq!(recovered["registration"]["execution_ready"], true);
+    assert_eq!(recovered["registration"]["session_state"], "ready");
+    assert_eq!(recovered["registration"]["runtime_version"], "MockSession v2");
+
+    let r2 = app.execute(&instance_id, &wf, "info", 0)?;
+    let d2 = app.details(&wf, &r2, 0)?;
+    let gen2_out = d2["stdout"].as_str().unwrap().trim().to_owned();
+    assert!(gen2_out.starts_with("gen=2 pid="), "{gen2_out}");
+    assert_eq!(
+        gen1_out.split("pid=").nth(1),
+        gen2_out.split("pid=").nth(1),
+        "restart_session should reuse the live Companion process"
+    );
+
+    // 2. Execution-time Lost: fails immediately with host_session_lost, frees busy, does not replay, attach recovers.
+    let mid_loss = app.execute(&instance_id, &wf, "lose_mid_exec", 1)?;
+    let mid_det = app.details(&wf, &mid_loss, 1)?;
+    assert_eq!(mid_det["status"], "failed");
+    assert_eq!(mid_det["error"]["code"], "host_session_lost", "{mid_det}");
+    wait_until(Duration::from_secs(10), || {
+        let apps = app.call("apps", &["--host", "mock_session"], 0)?;
+        let Some(entry) = apps["apps"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|e| e["instance_id"] == instance_id))
+        else {
+            return Ok(false);
+        };
+        Ok(entry["registration"]["session_state"] == "lost" && entry["registration"]["execution_ready"] == false)
+    })?;
+    let recovered2 = call_with_env("attach", &["--pid", &pid.to_string(), "--host-kind", "mock_session"], 0)?;
+    assert_eq!(recovered2["registration"]["runtime_version"], "MockSession v3");
+
+    // 3. Stuck execution + `flint attach --force` reclaims Companion and spawns a clean one without killing target.
+    let hung = app.call(
+        "exec",
+        &[
+            "--instance-id",
+            &instance_id,
+            "--workflow-id",
+            &wf,
+            "--detach",
+            "--code",
+            "hang",
+        ],
+        0,
+    )?;
+    wait_until(Duration::from_secs(10), || {
+        Ok(app.details(&wf, &hung, 0)?["stdout"]
+            .as_str()
+            .is_some_and(|out| out.contains("hung-gen-3")))
+    })?;
+    let forced = call_with_env(
+        "attach",
+        &["--pid", &pid.to_string(), "--host-kind", "mock_session", "--force"],
+        0,
+    )?;
+    assert_eq!(forced["registration"]["execution_ready"], true);
+    assert_eq!(forced["registration"]["session_state"], "ready");
+    assert!(target.0.try_wait()?.is_none(), "attach --force must not kill target");
+    wait_until(Duration::from_secs(10), || {
+        Ok(app.details(&wf, &hung, 1)?["status"] == "failed")
+    })?;
+    let after_force = app.execute(&instance_id, &wf, "info", 0)?;
+    assert_eq!(after_force["status"], "succeeded");
+
+    // 4. `flint detach` while stuck reclaims Companion without killing target, and second detach is idempotent.
+    let hung2 = app.call(
+        "exec",
+        &[
+            "--instance-id",
+            &instance_id,
+            "--workflow-id",
+            &wf,
+            "--detach",
+            "--code",
+            "hang",
+        ],
+        0,
+    )?;
+    wait_until(Duration::from_secs(10), || {
+        Ok(app.details(&wf, &hung2, 0)?["stdout"]
+            .as_str()
+            .is_some_and(|out| out.contains("hung-gen-")))
+    })?;
+    let detached1 = app.call("detach", &["--instance-id", &instance_id], 0)?;
+    assert_eq!(detached1["instance_id"], instance_id);
+    assert_eq!(detached1["detached"], true);
+    assert!(target.0.try_wait()?.is_none(), "detach must not kill target");
+    assert!(app.connected("mock_session")?.is_empty());
+    let detached2 = app.call("detach", &["--instance-id", &instance_id], 0)?;
+    assert_eq!(detached2["detached"], false);
+
+    app.call("stop", &[], 0)?;
     Ok(())
 }

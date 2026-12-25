@@ -60,7 +60,7 @@ internal static class Program
         var worker = new WorkerThread();
         try
         {
-            core = new NativeCore(library, config, new ExecutionCapabilities(new Executor(), worker));
+            core = new NativeCore(library, config, new ExecutionSession(new Executor(), worker));
             scheduler = worker;
             release.Reset();
             return new JsonObject { ["created"] = true };

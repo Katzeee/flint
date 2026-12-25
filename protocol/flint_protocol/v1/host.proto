@@ -15,6 +15,8 @@ message RegisterInstance {
   string bridge_version = 6;
   // The backend user's Bridge token; registration without the exact token is rejected.
   string token = 7;
+  SessionState session_state = 8;
+  Failure session_reason = 9;
 }
 // Joins the session established on the registration/heartbeat connection.
 message RegisterExecutionChannel { string session_id = 1; }
@@ -22,6 +24,18 @@ message Heartbeat {}
 message SessionRegistered { string session_id = 1; }
 // Confirms execution-channel registration or a heartbeat.
 message Ack {}
+
+// Sent by the Bridge on every execution session state transition.
+message SessionStateUpdate {
+  SessionState state = 1;
+  Failure reason = 2;
+  optional string runtime_version = 3;
+}
+
+// Instructs a Bridge to abandon any in-flight execution, close its session, stop, and release its process claim.
+message CloseBridge {
+  optional string reason = 1;
+}
 
 // Output updates and the response echo the request's request_id, which identifies the execution.
 message HostExecuteRequest {

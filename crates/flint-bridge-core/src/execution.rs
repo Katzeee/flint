@@ -2,7 +2,6 @@ use crate::state::BridgeState;
 use anyhow::Context;
 use flint_contracts::protocol::{envelope::Payload, *};
 use futures_util::SinkExt;
-use std::convert::Infallible;
 use std::sync::{Arc, Mutex, mpsc};
 use tokio::{net::TcpStream, sync::mpsc as async_mpsc};
 
@@ -74,11 +73,11 @@ impl ExecutionFailure {
 
 pub(crate) struct Execution {
     pub(crate) id: u64,
-    request_id: String,
+    pub(crate) request_id: String,
     /// Serialized as the request JSON passed to the host.
     pub(crate) request: HostExecuteRequest,
     pub(crate) stage: Stage,
-    outbound: async_mpsc::UnboundedSender<Envelope>,
+    pub(crate) outbound: async_mpsc::UnboundedSender<Envelope>,
     stdout: String,
     stderr: String,
 }
@@ -122,10 +121,19 @@ impl BridgeState {
             },
             Err(failure) => failure.into_response(stage),
         };
-        execution
+        let sent = execution
             .outbound
             .send(envelope(execution.request_id, Payload::HostExecuteResponse(response)))
-            .is_ok()
+            .is_ok();
+        if matches!(self.session, crate::state::SessionStatus::Busy) {
+            if self.stopped() {
+                self.session = crate::state::SessionStatus::Closed;
+            } else {
+                self.session = crate::state::SessionStatus::Ready;
+                self.send_session_update(None, None);
+            }
+        }
+        sent
     }
 
     /// Small writes are combined here; the network runtime flushes them on its own schedule.
@@ -176,29 +184,53 @@ impl BridgeState {
 pub(crate) async fn run_execution(
     mut wire: Wire,
     state: Arc<Mutex<BridgeState>>,
+    coordinator: Arc<crate::execution_coordinator::ExecutionCoordinator>,
     schedule: mpsc::Sender<u64>,
-) -> anyhow::Result<Infallible> {
+    registered_runtime: String,
+    registered_session: crate::state::SessionStatus,
+) -> anyhow::Result<CloseBridge> {
     // Each session owns its receiver; executions retain only this session's sender.
     let (outbound_tx, mut outbound_rx) = async_mpsc::unbounded_channel();
+    state
+        .lock()
+        .unwrap()
+        .attach_execution_channel(outbound_tx.clone(), &registered_runtime, &registered_session);
     loop {
         tokio::select! {
             incoming = read_envelope(&mut wire) => {
                 let message = incoming?;
-                let Some(Payload::HostExecuteRequest(request)) = message.payload else {
-                    anyhow::bail!("unexpected execution message");
-                };
-                let admitted = state.lock().unwrap().begin_execution(
-                    message.request_id.clone(), request, outbound_tx.clone(),
-                );
-                if let Some(id) = admitted {
-                    schedule.send(id)
-                        .context("execution dispatcher stopped")?;
-                } else {
-                    wire.send(envelope(message.request_id, Payload::HostExecuteResponse(HostExecuteResponse {
-                        status: ExecutionStatus::Failed as i32,
-                        traceback: None,
-                        error: Some(Failure::new(FailureCode::InstanceBusy)),
-                    }))).await?;
+                match message.payload.unwrap() {
+                    Payload::HostExecuteRequest(request) => {
+                        let admitted = state.lock().unwrap().begin_execution(
+                            message.request_id.clone(), request, outbound_tx.clone(),
+                        );
+                        match admitted {
+                            Ok(id) => {
+                                schedule.send(id)
+                                    .context("execution dispatcher stopped")?;
+                            }
+                            Err(failure) => {
+                                wire.send(envelope(message.request_id, Payload::HostExecuteResponse(HostExecuteResponse {
+                                    status: ExecutionStatus::Failed as i32,
+                                    traceback: None,
+                                    error: Some(failure),
+                                }))).await?;
+                            }
+                        }
+                    }
+                    Payload::CloseBridge(close) => {
+                        let effect = state.lock().unwrap().abandon(close.reason.clone());
+                        if let Some(effect) = effect {
+                            coordinator.apply_transition(effect);
+                        }
+                        // Flush any terminal execution response and SessionStateUpdate(Closed) before replying.
+                        while let Ok(outgoing) = outbound_rx.try_recv() {
+                            let _ = wire.send(outgoing).await;
+                        }
+                        let _ = wire.send(envelope(message.request_id, Payload::Ack(Ack {}))).await;
+                        return Ok(close);
+                    }
+                    _ => anyhow::bail!("unexpected execution message"),
                 }
             }
             Some(outgoing) = outbound_rx.recv() => {

@@ -5,27 +5,29 @@ using System.Threading.Tasks;
 
 namespace Flint.Bridge
 {
-    /// <summary>Creates, configures, and releases a fixed host's Bridge.</summary>
+    /// <summary>Creates, configures, and releases a fixed host's Bridge and ExecutionSession.</summary>
     public sealed class BridgeManager : IDisposable
     {
         private readonly object gate = new object();
         private readonly string host;
         private readonly Func<string> runtimeVersion;
-        private readonly Func<ExecutionCapabilities> createExecution;
+        private readonly Func<ExecutionSession> createSession;
         private readonly Action<Action> dispatch;
+        private readonly Action onStopped;
         private NativeCore bridge;
-        private IExecutionScheduler scheduler;
+        private ExecutionSession session;
         private string library;
         private readonly EventHandler unload;
         private bool disposed;
 
         public BridgeManager(string host, Func<string> runtimeVersion,
-            Func<ExecutionCapabilities> createExecution, Action<Action> dispatch)
+            Func<ExecutionSession> createSession, Action<Action> dispatch, Action onStopped = null)
         {
             this.host = host;
             this.runtimeVersion = runtimeVersion;
-            this.createExecution = createExecution;
+            this.createSession = createSession;
             this.dispatch = dispatch;
+            this.onStopped = onStopped;
             unload = (_, __) => Dispose();
             AppDomain.CurrentDomain.DomainUnload += unload;
         }
@@ -69,19 +71,38 @@ namespace Flint.Bridge
                     return;
                 }
                 library = nativeLibrary;
-                var capabilities = createExecution();
+                var newSession = createSession();
+                NativeCore created;
                 try
                 {
-                    bridge = new NativeCore(library, Json.Write(new BridgeConfiguration
+                    var initialState = newSession.State == ExecutionSessionState.Starting ? "starting" : "ready";
+                    created = new NativeCore(library, Json.Write(new BridgeConfiguration
                     {
                         Host = host,
-                        RuntimeVersion = runtimeVersion(),
-                        Settings = settings
-                    }), capabilities);
+                        RuntimeVersion = string.IsNullOrEmpty(newSession.RuntimeVersion) ? runtimeVersion() : newSession.RuntimeVersion,
+                        Settings = settings,
+                        InitialSessionState = initialState
+                    }), newSession);
                 }
-                catch { capabilities.Scheduler.Dispose(); throw; }
-                scheduler = capabilities.Scheduler;
+                catch { newSession.Dispose(); throw; }
+                bridge = created;
+                session = newSession;
+                created.SetStopCallback(() => HandleRemoteStop(created));
             }
+        }
+
+        private void HandleRemoteStop(NativeCore stoppedCore)
+        {
+            bool released = false;
+            lock (gate)
+            {
+                if (bridge == stoppedCore)
+                {
+                    Release();
+                    released = true;
+                }
+            }
+            if (released) onStopped?.Invoke();
         }
 
         public void Configure(HostSettings settings, string nativeLibrary = null)
@@ -154,6 +175,17 @@ namespace Flint.Bridge
             }
         }
 
+        /// <summary>Abandons any in-flight execution, closes the session, and releases the Bridge.</summary>
+        public void Detach(string reason = "detached")
+        {
+            lock (gate)
+            {
+                if (bridge == null) return;
+                bridge.Abandon(reason);
+                Release();
+            }
+        }
+
         /// <summary>The hosting context is ending: release the Bridge even if host code has not finished.</summary>
         public void Dispose()
         {
@@ -169,9 +201,9 @@ namespace Flint.Bridge
         private void Release()
         {
             bridge.Dispose();
-            scheduler.Dispose();
+            session.Dispose();
             bridge = null;
-            scheduler = null;
+            session = null;
         }
     }
 }

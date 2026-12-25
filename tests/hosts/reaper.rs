@@ -235,6 +235,129 @@ print("UNDONE", ok, reaper.CountTracks(0))
     let det_after_err = app.details(&wf, &exec_after_err, 0)?;
     assert_eq!(det_after_err["stdout"].as_str().unwrap_or_default().trim(), "42\t0");
 
+    // 4b. Long script (> 6s) stays connected without triggering heartbeat timeout.
+    let long_lua = r#"
+local start = reaper.time_precise()
+while (reaper.time_precise() - start) < 7.0 do end
+print("LONG_OK", math.floor(reaper.time_precise() - start))
+"#;
+    let exec_long = app.execute(&id_b, &wf, long_lua, 0)?;
+    let det_long = app.details(&wf, &exec_long, 0)?;
+    assert_eq!(det_long["status"], "succeeded", "{det_long}");
+    assert!(
+        det_long["stdout"].as_str().unwrap_or_default().contains("LONG_OK"),
+        "{det_long}"
+    );
+
+    // 4c. High-frequency concurrent heartbeat replacement stays connected, and stopped.flag triggers Lost + attach recovery.
+    let session_prefix = format!("flint-reaper-{pid_b}-");
+    let mut temp_candidates = Vec::new();
+    if let Some(tmpdir) = std::env::var_os("TMPDIR") {
+        temp_candidates.push(std::path::PathBuf::from(tmpdir));
+    }
+    temp_candidates.push(std::env::temp_dir());
+    let session_dir = temp_candidates
+        .into_iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flatten()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&session_prefix))
+        })
+        .context("could not locate active REAPER session directory")?;
+
+    let stop_hammer = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hammer_flag = stop_hammer.clone();
+    let hammer_dir = session_dir.clone();
+    let hammer = std::thread::spawn(move || {
+        let mut i = 0u64;
+        while !hammer_flag.load(std::sync::atomic::Ordering::Relaxed) {
+            let tmp = hammer_dir.join("heartbeat.stress.tmp");
+            let dst = hammer_dir.join("heartbeat.txt");
+            if fs::write(&tmp, format!("{i}.000\n")).is_ok() {
+                let _ = fs::rename(&tmp, &dst);
+            }
+            i += 1;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    stop_hammer.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = hammer.join();
+
+    let exec_after_stress = app.execute(&id_b, &wf, "print('STRESS_OK')", 0)?;
+    let det_after_stress = app.details(&wf, &exec_after_stress, 0)?;
+    assert_eq!(
+        det_after_stress["stdout"].as_str().unwrap_or_default().trim(),
+        "STRESS_OK"
+    );
+
+    // Trigger stop.flag so bootstrap.lua writes stopped.flag and exits its defer loop.
+    fs::write(session_dir.join("stop.flag"), b"stop\n")?;
+    wait_until(Duration::from_secs(10), || {
+        let apps = call_reaper(&app, &py, "apps", &["--host", "reaper"], 0, Duration::from_secs(15))?;
+        let Some(entry) = apps["apps"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|e| e["instance_id"] == id_b))
+        else {
+            return Ok(false);
+        };
+        Ok(entry["registration"]["session_state"] == "lost" && entry["registration"]["execution_ready"] == false)
+    })?;
+
+    let exec_while_lost = app.call(
+        "exec",
+        &["--instance-id", &id_b, "--workflow-id", &wf, "--code", "print('no')"],
+        1,
+    )?;
+    assert_eq!(
+        exec_while_lost["error"]["code"], "host_session_lost",
+        "{exec_while_lost}"
+    );
+
+    // `flint attach` recovers the Lost REAPER session via restart_session.
+    let recovered_b = call_reaper(
+        &app,
+        &py,
+        "attach",
+        &["--pid", &pid_b.to_string()],
+        0,
+        Duration::from_secs(30),
+    )?;
+    assert_eq!(recovered_b["registration"]["execution_ready"], true);
+    assert_eq!(recovered_b["registration"]["session_state"], "ready");
+    let exec_recovered = app.execute(&id_b, &wf, "print('RECOVERED_OK', reaper.CountTracks(0))", 0)?;
+    let det_recovered = app.details(&wf, &exec_recovered, 0)?;
+    assert_eq!(
+        det_recovered["stdout"].as_str().unwrap_or_default().trim(),
+        "RECOVERED_OK\t0"
+    );
+
+    // 4d. `flint detach` disconnects without killing REAPER B, then `flint attach` reattaches cleanly.
+    let detached_b = call_reaper(
+        &app,
+        &py,
+        "detach",
+        &["--instance-id", &id_b],
+        0,
+        Duration::from_secs(15),
+    )?;
+    assert_eq!(detached_b["detached"], true);
+    assert!(proc_b.0.try_wait()?.is_none(), "detach must leave REAPER B running");
+    let reattached_after_detach = call_reaper(
+        &app,
+        &py,
+        "attach",
+        &["--pid", &pid_b.to_string(), "--name", "Reaper B After Detach"],
+        0,
+        Duration::from_secs(30),
+    )?;
+    assert_eq!(reattached_after_detach["registration"]["execution_ready"], true);
+
     // 5. Exiting REAPER A disconnects A automatically while B stays connected and usable.
     let _ = proc_a.0.kill();
     let _ = proc_a.0.wait();

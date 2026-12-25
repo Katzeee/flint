@@ -7,9 +7,9 @@ from .connection.errors import (
     BridgeCreationError as BridgeCreationError,
     BridgeStoppedError as BridgeStoppedError,
 )
-from .execution.capabilities import (
-    ExecutionCapabilities as ExecutionCapabilities,
+from .execution.session import (
     ExecutionError as ExecutionError,
+    ExecutionSession as ExecutionSession,
 )
 
 __version__ = "0.1.0"

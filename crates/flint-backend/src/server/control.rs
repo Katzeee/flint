@@ -78,6 +78,7 @@ async fn dispatch(backend: &BackendHandle, request: Payload) -> Result<Payload, 
         Payload::AttachRequest(req) => Payload::AttachResponse(AttachResponse {
             app: Some(apps::attach(backend, req).await?),
         }),
+        Payload::DetachRequest(req) => Payload::DetachResponse(apps::detach(backend, req).await?),
         Payload::StartWorkflowRequest(req) => {
             let workflow_id = backend.0.store.create(req.name, req.description)?;
             Payload::StartWorkflowResponse(StartWorkflowResponse { workflow_id })

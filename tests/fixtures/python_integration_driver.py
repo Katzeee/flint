@@ -7,9 +7,8 @@ import sys
 import threading
 
 sys.path.insert(0, sys.argv[1])
-from flint_bridge import BridgeManager, BridgeBusyError, BridgeCreationError, BridgeStoppedError
+from flint_bridge import BridgeManager, BridgeBusyError, BridgeCreationError, BridgeStoppedError, ExecutionSession
 from flint_bridge.connection import native_core
-from flint_bridge.execution.capabilities import ExecutionCapabilities
 from flint_bridge.execution.scheduling import CallbackQueue, WorkerThread
 
 probe = {"created": 0, "released": 0, "finished": 0, "factory_thread": None, "dispatch_thread": None}
@@ -40,9 +39,9 @@ class Executor:
         return None
 
 
-def create_execution():
+def create_session():
     probe["factory_thread"] = threading.get_ident()
-    return ExecutionCapabilities(Executor(), Scheduler())
+    return ExecutionSession(Executor(), Scheduler())
 
 
 def run_dispatched(callback):
@@ -57,7 +56,7 @@ def dispatch(callback):
         threading.Thread(target=run_dispatched, args=(callback,), daemon=True).start()
 
 
-manager = BridgeManager("standalone_python", create_execution, dispatch)
+manager = BridgeManager("standalone_python", create_session, dispatch)
 
 
 def call(command):
@@ -74,7 +73,7 @@ def call(command):
                 native_core._library_path = packaged_library
             return {"created": True}
         if operation == "claim":
-            core = native_core.NativeCore(command["config"], ExecutionCapabilities(Executor(), CallbackQueue()))
+            core = native_core.NativeCore(command["config"], ExecutionSession(Executor(), CallbackQueue()))
             core.stop()
             core.destroy()
             return {"created": True}

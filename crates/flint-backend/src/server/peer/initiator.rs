@@ -3,10 +3,10 @@
 use super::{commands::PeerCommand, *};
 use flint_contracts::{
     protocol::{
-        App, ExecutionStatus, Failure, FailureCode, GetAppInfoResponse, HostExecuteResponse, PeerAttachRequest,
-        PeerConnectRequest, PeerConnected, PeerExecuteRequest, PeerFocusAppRequest, PeerGetAppInfoRequest,
-        PeerHeartbeatAck, PeerListAppsRequest, PeerPairRequest, PeerPairResponse, PeerPreflightRequest,
-        PeerPreflightResponse, PeerState,
+        App, DetachResponse, ExecutionStatus, Failure, FailureCode, GetAppInfoResponse, HostExecuteResponse,
+        PeerAttachRequest, PeerConnectRequest, PeerConnected, PeerDetachRequest, PeerExecuteRequest,
+        PeerFocusAppRequest, PeerGetAppInfoRequest, PeerHeartbeatAck, PeerListAppsRequest, PeerPairRequest,
+        PeerPairResponse, PeerPreflightRequest, PeerPreflightResponse, PeerState,
     },
     remote::{
         PEER_PREAUTH_MAX_FRAME_BYTES, PEER_PREAUTH_TIMEOUT, PEER_PROTOCOL_VERSION, constant_time_eq,
@@ -629,11 +629,17 @@ pub(crate) async fn attach(
     pid: u32,
     host_kind: Option<String>,
     name: Option<String>,
+    force: bool,
 ) -> std::result::Result<App, Failure> {
     let payload = call_peer_command(
         backend,
         peer_id,
-        PeerCommand::Attach(PeerAttachRequest { pid, host_kind, name }),
+        PeerCommand::Attach(PeerAttachRequest {
+            pid,
+            host_kind,
+            name,
+            force,
+        }),
     )
     .await?;
     let Payload::PeerAttachResponse(resp) = payload else {
@@ -653,6 +659,24 @@ pub(crate) async fn attach(
         .unwrap()
         .observe_remote_apps(peer_id, std::slice::from_mut(&mut app), false);
     Ok(app)
+}
+
+pub(crate) async fn detach(
+    backend: &BackendHandle,
+    peer_id: &str,
+    instance_id: String,
+) -> std::result::Result<DetachResponse, Failure> {
+    let payload = call_peer_command(backend, peer_id, PeerCommand::Detach(PeerDetachRequest { instance_id })).await?;
+    let Payload::PeerDetachResponse(resp) = payload else {
+        return Err(Failure::with_message(
+            FailureCode::InternalError,
+            "unexpected peer detach response",
+        ));
+    };
+    Ok(DetachResponse {
+        instance_id: resp.instance_id,
+        detached: resp.detached,
+    })
 }
 
 /// Verifies that outbound peer `peer_id` is connected and authorized for `exec`.

@@ -1,12 +1,20 @@
 use crate::{
+    core::StopCallback,
     execution::run_execution,
+    execution_coordinator::ExecutionCoordinator,
     settings::{Identity, SettingsSnapshot},
-    state::{BridgeState, Obstacle, ObstacleKind},
+    state::{BridgeState, Obstacle, ObstacleKind, SessionStatus},
 };
 use anyhow::{Context, Result};
-use flint_contracts::config::{bridge_token, local_bridge_port};
-use flint_contracts::protocol::timing::{HEARTBEAT_ACK_TIMEOUT, HEARTBEAT_INTERVAL};
-use flint_contracts::protocol::{envelope::Payload, *};
+use flint_contracts::{
+    config::{bridge_token, local_bridge_port},
+    lock::FileLock,
+    protocol::{
+        envelope::Payload,
+        timing::{HEARTBEAT_ACK_TIMEOUT, HEARTBEAT_INTERVAL},
+        *,
+    },
+};
 use futures_util::SinkExt;
 use std::{
     convert::Infallible,
@@ -64,34 +72,69 @@ fn obstacle<E: Into<anyhow::Error>>(kind: ObstacleKind) -> impl FnOnce(E) -> Obs
     }
 }
 
-/// Runs one connection session until it fails; only the caller ends it otherwise.
+enum SessionExit {
+    ClosedByBackend,
+    Failed(Obstacle),
+}
+
+/// Runs one connection session until it fails or is closed by the backend.
 async fn run_session(
     identity: &Identity,
     settings_snapshot: &SettingsSnapshot,
     instance_id: &str,
     state: Arc<Mutex<BridgeState>>,
+    coordinator: Arc<ExecutionCoordinator>,
     schedule: mpsc::Sender<u64>,
-) -> std::result::Result<Infallible, Obstacle> {
+) -> SessionExit {
     let port = settings_snapshot.settings.port.unwrap_or_else(local_bridge_port);
     state.lock().unwrap().set_resolved_port(settings_snapshot, port);
-    let mut heartbeat_wire = connect(&settings_snapshot.settings.address, port)
+    let mut heartbeat_wire = match connect(&settings_snapshot.settings.address, port)
         .await
-        .map_err(obstacle(ObstacleKind::Unreachable))?;
-    let execution_wire = register(identity, settings_snapshot, port, instance_id, &mut heartbeat_wire)
-        .await
-        .map_err(obstacle(ObstacleKind::Registration))?;
-    state
+        .map_err(obstacle(ObstacleKind::Unreachable))
+    {
+        Ok(wire) => wire,
+        Err(obs) => return SessionExit::Failed(obs),
+    };
+    let (registered_runtime, registered_session) = state.lock().unwrap().registration_snapshot();
+    let execution_wire = match register(
+        identity,
+        settings_snapshot,
+        port,
+        instance_id,
+        &registered_runtime,
+        &registered_session,
+        &mut heartbeat_wire,
+    )
+    .await
+    .map_err(obstacle(ObstacleKind::Registration))
+    {
+        Ok(wire) => wire,
+        Err(obs) => return SessionExit::Failed(obs),
+    };
+    if let Err(obs) = state
         .lock()
         .unwrap()
         .complete_registration(settings_snapshot)
-        .map_err(obstacle(ObstacleKind::Registration))?;
+        .map_err(obstacle(ObstacleKind::Registration))
+    {
+        return SessionExit::Failed(obs);
+    }
     let heartbeat = run_heartbeat(heartbeat_wire);
-    let execution = run_execution(execution_wire, state.clone(), schedule);
-    let Err(message) = tokio::select! {
-        result = heartbeat => result,
-        result = execution => result,
-    };
-    Err(obstacle(ObstacleKind::Lost)(message))
+    let execution = run_execution(
+        execution_wire,
+        state.clone(),
+        coordinator,
+        schedule,
+        registered_runtime,
+        registered_session,
+    );
+    tokio::select! {
+        Err(message) = heartbeat => SessionExit::Failed(obstacle(ObstacleKind::Lost)(message)),
+        result = execution => match result {
+            Ok(_) => SessionExit::ClosedByBackend,
+            Err(message) => SessionExit::Failed(obstacle(ObstacleKind::Lost)(message)),
+        },
+    }
 }
 
 /// Registers the instance on the heartbeat connection, then opens its execution channel.
@@ -100,12 +143,15 @@ async fn register(
     settings_snapshot: &SettingsSnapshot,
     port: u16,
     instance_id: &str,
+    runtime_version: &str,
+    session_status: &SessionStatus,
     heartbeat_wire: &mut Wire,
 ) -> Result<Wire> {
     let token = match settings_snapshot.settings.token.as_str() {
         "" => bridge_token::read().context("cannot read this machine's Bridge token")?,
         token => token.into(),
     };
+    let (wire_session_state, wire_session_reason) = session_status.to_wire();
     let request_id = Uuid::new_v4().simple().to_string();
     heartbeat_wire
         .send(envelope(
@@ -115,9 +161,11 @@ async fn register(
                 name: settings_snapshot.settings.name.clone(),
                 host: identity.host.clone(),
                 instance_id: instance_id.into(),
-                runtime_version: identity.runtime_version.clone(),
+                runtime_version: runtime_version.into(),
                 bridge_version: env!("CARGO_PKG_VERSION").into(),
                 token,
+                session_state: wire_session_state as i32,
+                session_reason: wire_session_reason,
             }),
         ))
         .await?;
@@ -138,33 +186,59 @@ async fn register(
     Ok(execution_wire)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     instance_id: String,
     identity: Identity,
     mut settings: watch::Receiver<Arc<SettingsSnapshot>>,
     state: Arc<Mutex<BridgeState>>,
+    coordinator: Arc<ExecutionCoordinator>,
     schedule: mpsc::Sender<u64>,
     stop: CancellationToken,
     reconnect: Arc<tokio::sync::Notify>,
+    on_stop: Arc<Mutex<Option<StopCallback>>>,
+    claim: Arc<Mutex<Option<FileLock>>>,
 ) {
     let mut delay = 0;
     while !stop.is_cancelled() {
         let current = settings.borrow_and_update().clone();
         let mut changed = false;
         let mut requested = false;
+        let mut closed_by_backend = false;
         let obstacle = tokio::select! {
             biased;
             change = settings.changed() => {
                 changed = change.is_ok();
                 None
             },
-            Err(obstacle) = run_session(&identity, &current, &instance_id, state.clone(), schedule.clone()) => Some(obstacle),
+            exit = run_session(&identity, &current, &instance_id, state.clone(), coordinator.clone(), schedule.clone()) => match exit {
+                SessionExit::ClosedByBackend => {
+                    closed_by_backend = true;
+                    None
+                }
+                SessionExit::Failed(obstacle) => Some(obstacle),
+            },
             _ = reconnect.notified() => {
                 requested = true;
                 None
             },
             _ = stop.cancelled() => None,
         };
+        if closed_by_backend {
+            let callback = {
+                state.lock().unwrap().stop();
+                on_stop.lock().unwrap().take()
+            };
+            // Release the process claim before exiting so a follow-up attach --force cannot race it.
+            claim.lock().unwrap().take();
+            stop.cancel();
+            if let Some((context, cb)) = callback {
+                let _ = std::thread::Builder::new()
+                    .name("flint-bridge-remote-stop".into())
+                    .spawn(move || unsafe { cb(context) });
+            }
+            break;
+        }
         let failed = obstacle.is_some() && !stop.is_cancelled();
         state
             .lock()

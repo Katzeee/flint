@@ -269,9 +269,6 @@ impl Backend {
         self.session = session;
         registration
     }
-    fn receive(&mut self) -> Envelope {
-        self.receive_before(Instant::now() + WAIT)
-    }
     /// Reports observed on the most recently registered session, including any wrong request ID.
     fn receive_before(&mut self, deadline: Instant) -> Envelope {
         loop {
@@ -292,16 +289,31 @@ impl Backend {
             }
         }
     }
-    /// Every envelope through the next execution result, within one deadline.
+    /// Every execution envelope through the next execution result, within one deadline.
     fn until_result(&mut self) -> Vec<Envelope> {
         let deadline = Instant::now() + WAIT;
         let mut received = vec![];
         loop {
             let envelope = self.receive_before(deadline);
+            if matches!(envelope.payload, Some(Payload::SessionStateUpdate(_))) {
+                continue;
+            }
             let done = matches!(envelope.payload, Some(Payload::HostExecuteResponse(_)));
             received.push(envelope);
             if done {
                 return received;
+            }
+        }
+    }
+
+    fn wait_session_state(&mut self, expected: SessionState) -> SessionStateUpdate {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let envelope = self.receive_before(deadline);
+            if let Some(Payload::SessionStateUpdate(update)) = envelope.payload {
+                if update.state == expected as i32 {
+                    return update;
+                }
             }
         }
     }
@@ -385,7 +397,7 @@ fn reconnect_does_not_forward_previous_executions_to_the_new_channel() {
     backend.registration();
     assert!(core.busy());
     backend.send(execute("overlap"));
-    let rejected = backend.receive();
+    let rejected = backend.until_result().pop().unwrap();
     assert_eq!(rejected.request_id, "overlap");
     let Some(Payload::HostExecuteResponse(result)) = rejected.payload else {
         panic!("expected a refusal for the overlapping execution");
@@ -567,6 +579,132 @@ fn target_pid_registers_under_target_identity_and_stops_when_target_exits() {
     let _ = child.wait();
     wait_until(|| unsafe { (&*notified).load(std::sync::atomic::Ordering::SeqCst) });
     assert!(unsafe { flint_bridge_stopped(core.pointer) });
+    drop(core);
+    drop(unsafe { Box::from_raw(notified) });
+}
+
+#[test]
+fn session_lost_fails_inflight_execution_survives_reconnect_and_recovers_on_ready() {
+    let mut backend = Backend::start_sessions(2);
+    let core = connected(&mut backend);
+    let reg1 = backend.registration();
+    assert_eq!(reg1.session_state, SessionState::Ready as i32);
+
+    // 1. Report Lost while an execution is in flight.
+    backend.send(execute("inflight"));
+    assert_eq!(core.wait_request(WAIT).unwrap()["code"], "print('你好 inflight')");
+    assert!(core.busy());
+    assert_eq!(core.status()["session"], json!({"state": "busy"}));
+
+    // Ready <-> Busy cannot be reported by the host.
+    assert!(!unsafe {
+        flint_bridge_report_session_state(core.pointer, 2, std::ptr::null(), std::ptr::null(), std::ptr::null())
+    });
+
+    assert!(unsafe {
+        flint_bridge_report_session_state(
+            core.pointer,
+            3,
+            c"reaper_lua_stopped".as_ptr(),
+            c"lua loop exited".as_ptr(),
+            std::ptr::null(),
+        )
+    });
+    assert!(!core.busy());
+    assert_eq!(
+        core.status()["session"],
+        json!({"state": "lost", "code": "reaper_lua_stopped", "message": "lua loop exited"})
+    );
+
+    // Late host callbacks from the lost execution must be ignored.
+    assert!(!core.write("late output", ""));
+    assert!(core.finish());
+    assert!(!core.busy());
+
+    let result = backend.until_result().pop().unwrap();
+    assert_eq!(result.request_id, "inflight");
+    let Some(Payload::HostExecuteResponse(resp)) = result.payload else {
+        panic!("expected HostExecuteResponse");
+    };
+    assert_eq!(resp.status, ExecutionStatus::Failed as i32);
+    assert_eq!(resp.error.as_ref().unwrap().code, "host_session_lost");
+    assert_eq!(resp.error.as_ref().unwrap().message, "lua loop exited");
+
+    let lost_update = backend.wait_session_state(SessionState::Lost);
+    assert_eq!(lost_update.reason.as_ref().unwrap().code, "reaper_lua_stopped");
+
+    // 2. Reconnecting does NOT auto-recover a Lost session.
+    core.reconnect();
+    wait_until(|| {
+        backend.propagate_panic();
+        core.connected()
+    });
+    let reg2 = backend.registration();
+    assert_eq!(reg2.session_state, SessionState::Lost as i32);
+    assert_eq!(reg2.session_reason.as_ref().unwrap().code, "reaper_lua_stopped");
+
+    // Execution submitted while Lost is immediately rejected with host_session_lost.
+    backend.send(execute("while-lost"));
+    let rejected = backend.until_result().pop().unwrap();
+    let Some(Payload::HostExecuteResponse(resp)) = rejected.payload else {
+        panic!("expected HostExecuteResponse");
+    };
+    assert_eq!(resp.error.as_ref().unwrap().code, "host_session_lost");
+
+    // 3. Explicit host Ready transition restores usability and updates runtime_version.
+    assert!(unsafe {
+        flint_bridge_report_session_state(
+            core.pointer,
+            1,
+            std::ptr::null(),
+            std::ptr::null(),
+            c"Lua 5.4 (REAPER 7.99)".as_ptr(),
+        )
+    });
+    let ready_update = backend.wait_session_state(SessionState::Ready);
+    assert_eq!(ready_update.runtime_version.as_deref(), Some("Lua 5.4 (REAPER 7.99)"));
+}
+
+#[test]
+fn close_bridge_abandons_execution_syncs_closed_and_fires_stop_callback() {
+    let mut backend = Backend::start();
+    let core = connected(&mut backend);
+    backend.registration();
+
+    let notified = Box::into_raw(Box::new(std::sync::atomic::AtomicBool::new(false)));
+    unsafe extern "C" fn on_stop(ctx: usize) {
+        let flag = &*(ctx as *const std::sync::atomic::AtomicBool);
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    assert!(unsafe { flint_bridge_set_stop_callback(core.pointer, notified as usize, Some(on_stop)) });
+
+    backend.send(execute("stuck"));
+    assert_eq!(core.wait_request(WAIT).unwrap()["code"], "print('你好 stuck')");
+    assert!(core.busy());
+
+    backend.send(envelope(
+        "close-1".into(),
+        Payload::CloseBridge(CloseBridge {
+            reason: Some("detached".into()),
+        }),
+    ));
+
+    let resp = backend.until_result().pop().unwrap();
+    assert_eq!(resp.request_id, "stuck");
+    let Some(Payload::HostExecuteResponse(exec_resp)) = resp.payload else {
+        panic!("expected HostExecuteResponse");
+    };
+    assert_eq!(exec_resp.status, ExecutionStatus::Failed as i32);
+    assert_eq!(exec_resp.error.as_ref().unwrap().code, "execution_disconnected");
+
+    backend.wait_session_state(SessionState::Closed);
+    wait_until(|| unsafe { (&*notified).load(std::sync::atomic::Ordering::SeqCst) });
+    assert!(unsafe { flint_bridge_stopped(core.pointer) });
+    assert!(!core.busy());
+    assert_eq!(core.status()["session"], json!({"state": "closed"}));
+    assert!(!core.write("late", ""));
+    assert!(core.finish());
+
     drop(core);
     drop(unsafe { Box::from_raw(notified) });
 }

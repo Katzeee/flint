@@ -23,26 +23,52 @@ def _send(sock, payload):
 def run_control_loop(control_sock, auth_token, host_module):
     from importlib import import_module
     import json
+    from queue import Empty, Queue
     import select
     import socket
     import threading
     import time
 
     wake_r, wake_w = socket.socketpair()
+    wake_r.setblocking(False)
     stop_event = threading.Event()
+    session_events = Queue()
 
-    def _wake_stop():
-        if stop_event.is_set():
-            return
-        stop_event.set()
+    def _signal_wake():
         try:
             wake_w.sendall(b"\x01")
         except OSError:
             pass
 
+    def _wake_stop():
+        if stop_event.is_set():
+            return
+        stop_event.set()
+        _signal_wake()
+
+    def _wake_session_event(event):
+        session_events.put(event)
+        _signal_wake()
+
+    def _drain_wake():
+        while True:
+            try:
+                if not wake_r.recv(1024):
+                    break
+            except BlockingIOError:
+                break
+            except OSError:
+                break
+        while True:
+            try:
+                session_events.get_nowait()
+            except Empty:
+                break
+
     _send(control_sock, {"auth": auth_token})
 
     manager = None
+    detached = False
     buffer = bytearray()
     try:
         running = True
@@ -52,9 +78,11 @@ def run_control_loop(control_sock, auth_token, host_module):
                     running = False
                     break
                 readable, _, _ = select.select([control_sock, wake_r], [], [])
-                if wake_r in readable or stop_event.is_set():
-                    running = False
-                    break
+                if wake_r in readable:
+                    _drain_wake()
+                    if stop_event.is_set():
+                        running = False
+                        break
                 if control_sock in readable:
                     chunk = control_sock.recv(4096)
                     if not chunk:
@@ -96,14 +124,33 @@ def run_control_loop(control_sock, auth_token, host_module):
                             **request["settings"],
                             target={"pid": target.pid, "instance_id": target.instance_id},
                         )
-                        # Wake the control loop immediately when BridgeCore's target watcher detects target exit.
+                        # Wake the control loop immediately on target exit or execution session state events.
                         bridge.on_target_exit(_wake_stop)
+                        if hasattr(bridge, "on_session_event"):
+                            bridge.on_session_event(_wake_session_event)
+                        _send(control_sock, {"id": req_id, "ok": True})
+                    elif op == "start_session":
+                        if manager is None:
+                            raise RuntimeError("companion has not been started")
+                        manager.start_session()
+                        _send(control_sock, {"id": req_id, "ok": True})
+                    elif op == "restart_session":
+                        if manager is None:
+                            raise RuntimeError("companion has not been started")
+                        manager.restart_session()
                         _send(control_sock, {"id": req_id, "ok": True})
                     elif op == "apply_settings":
                         if manager is None:
                             raise RuntimeError("companion has not been started")
                         manager.configure(**request["settings"])
                         _send(control_sock, {"id": req_id, "ok": True})
+                    elif op == "detach":
+                        if manager is not None:
+                            manager.detach()
+                            detached = True
+                        _send(control_sock, {"id": req_id, "ok": True})
+                        running = False
+                        break
                     elif op == "shutdown":
                         _send(control_sock, {"id": req_id, "ok": True})
                         running = False
@@ -120,10 +167,16 @@ def run_control_loop(control_sock, auth_token, host_module):
         pass
     finally:
         stop_event.set()
-        if manager is not None:
+        if manager is not None and not detached:
             deadline = time.monotonic() + 2.0
-            while not manager.disconnect() and time.monotonic() < deadline:
+            closed = False
+            while time.monotonic() < deadline:
+                if manager.disconnect():
+                    closed = True
+                    break
                 time.sleep(0.02)
+            if not closed and hasattr(manager, "detach"):
+                manager.detach()
         for sock in (wake_r, wake_w, control_sock):
             try:
                 sock.close()

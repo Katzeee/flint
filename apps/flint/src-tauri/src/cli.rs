@@ -62,8 +62,10 @@ enum Command {
         #[command(subcommand)]
         command: RemoteCommand,
     },
-    /// Attach a Bridge to a running host process and confirm it connects.
+    /// Attach a Bridge to a running host process and ensure a usable execution session.
     Attach(Attach),
+    /// End a host's execution session and disconnect or reclaim its Bridge without killing the host.
+    Detach(Detach),
 }
 #[derive(Args)]
 struct Attach {
@@ -75,6 +77,15 @@ struct Attach {
     host_kind: Option<String>,
     #[arg(long, help = "Instance name for the attached Bridge; defaults to the host kind")]
     name: Option<String>,
+    #[arg(long, help = "Detach any existing Bridge/session before attaching")]
+    force: bool,
+}
+#[derive(Args)]
+struct Detach {
+    #[arg(long, allow_hyphen_values = true)]
+    instance_id: String,
+    #[arg(long, help = "Target node ID (defaults to local)")]
+    node: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -314,6 +325,7 @@ enum Output {
         apps: Vec<application::App>,
     },
     App(application::App),
+    Detached(application::DetachResponse),
     Workflows {
         workflows: Vec<application::WorkflowSummary>,
     },
@@ -607,9 +619,10 @@ async fn dispatch(command: Command, execute: Option<ExecuteRequest>, invite_text
         Command::Attach(a) => Output::App(
             running_application()
                 .await?
-                .attach(a.pid, a.host_kind, a.name, a.node)
+                .attach(a.pid, a.host_kind, a.name, a.node, a.force)
                 .await?,
         ),
+        Command::Detach(d) => Output::Detached(running_application().await?.detach(d.instance_id, d.node).await?),
         Command::Bridge {
             command: BridgeCommand::Export { target, output },
         } => Output::Exported(Application::load()?.export_bridge(target, output).await?),

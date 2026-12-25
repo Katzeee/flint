@@ -16,22 +16,24 @@ namespace Flint.Bridge
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void SucceedFn(IntPtr step, IntPtr resultId);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void FailFn(IntPtr step, IntPtr code, IntPtr message, IntPtr traceback);
 
-        private readonly IExecutor executor;
-        private readonly IExecutionScheduler scheduler;
+        private readonly object gate = new object();
+        private readonly ExecutionSession session;
         private readonly RunFn runStep;
         private readonly OutputFn output;
         private readonly SucceedFn succeed;
         private readonly FailFn fail;
+        private NativeCore core;
+        private Action unsubLost;
+        private Action unsubReady;
         private GCHandle root;
         // A released adapter outlives its own release call, whose delegate must stay alive mid-call.
         private static ExecutionAdapter releasedExecutionAdapter;
         internal readonly ExecutionBinding ExecutionBinding;
 
         // The core keeps this registration until it calls release.
-        internal ExecutionAdapter(NativeCore nativeCore, ExecutionCapabilities executionCapabilities)
+        internal ExecutionAdapter(NativeCore nativeCore, ExecutionSession executionSession)
         {
-            executor = executionCapabilities.Executor;
-            scheduler = executionCapabilities.Scheduler;
+            session = executionSession;
             runStep = nativeCore.Function<RunFn>("flint_step_run");
             output = nativeCore.Function<OutputFn>("flint_step_output");
             succeed = nativeCore.Function<SucceedFn>("flint_step_succeed");
@@ -44,20 +46,58 @@ namespace Flint.Bridge
                 Prepare = Prepare,
                 Run = Run,
                 Discard = Discard,
-                Release = _ => { releasedExecutionAdapter = this; root.Free(); }
+                Release = _ => { DetachCore(); releasedExecutionAdapter = this; root.Free(); }
             };
+        }
+
+        internal void AttachCore(NativeCore nativeCore)
+        {
+            lock (gate) core = nativeCore;
+            var lost = session.OnLost((code, message) =>
+            {
+                NativeCore current;
+                lock (gate) current = core;
+                current?.ReportSessionState(ExecutionSessionState.Lost, code, message);
+            });
+            var ready = session.OnReady(runtimeVersion =>
+            {
+                NativeCore current;
+                lock (gate) current = core;
+                current?.ReportSessionState(ExecutionSessionState.Ready, null, null, runtimeVersion);
+            });
+            lock (gate)
+            {
+                unsubLost = lost;
+                unsubReady = ready;
+            }
+        }
+
+        internal void DetachCore()
+        {
+            Action lost;
+            Action ready;
+            lock (gate)
+            {
+                core = null;
+                lost = unsubLost;
+                ready = unsubReady;
+                unsubLost = null;
+                unsubReady = null;
+            }
+            lost?.Invoke();
+            ready?.Invoke();
         }
 
         private bool Post(IntPtr context, IntPtr step)
         {
-            try { scheduler.Post(() => runStep(step)); return true; }
+            try { session.Scheduler.Post(() => runStep(step)); return true; }
             catch (Exception error) { Console.Error.WriteLine(error); return false; }
         }
 
         private void Prepare(IntPtr context, IntPtr request, IntPtr step)
         {
             Task<object> task;
-            try { task = executor.Prepare(Json.Read<ExecutionRequest>(NativeCore.ReadUtf8(request))); }
+            try { task = session.Prepare(Json.Read<ExecutionRequest>(NativeCore.ReadUtf8(request))); }
             catch (Exception error) { Fail(step, error); return; }
             Observe(task, step, () => succeed(step, GCHandle.ToIntPtr(GCHandle.Alloc(task.Result))));
         }
@@ -66,7 +106,7 @@ namespace Flint.Bridge
         {
             var preparedResult = Take(resultId);
             Task task;
-            try { task = executor.Run(preparedResult, new Output(this, step, false), new Output(this, step, true)); }
+            try { task = session.Submit(preparedResult, new Output(this, step, false), new Output(this, step, true)); }
             catch (Exception error) { Finish(step, preparedResult, error); return; }
             Observe(task, step, () => Finish(step, preparedResult, null), error => Finish(step, preparedResult, error));
         }

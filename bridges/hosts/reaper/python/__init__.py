@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-from flint_bridge import BridgeManager, ExecutionError
+from flint_bridge import BridgeManager, ExecutionError, ExecutionSession
 from flint_bridge.execution.scheduling import WorkerThread
 
 WM_COPYDATA = 0x004A
@@ -61,6 +61,19 @@ def decode_frame(raw):
         fields[key] = raw[start:end].decode("utf-8", errors="replace")
         pos = end + 1
     return fields
+
+
+def parse_stopped_flag(raw):
+    """Decode `stopped.flag` metadata produced by `bootstrap.lua` (supports legacy plain text)."""
+    fields = decode_frame(raw)
+    if fields.get("reason"):
+        return {
+            "reason": fields.get("reason", "unknown"),
+            "detail": fields.get("detail", ""),
+            "timestamp": fields.get("timestamp", ""),
+        }
+    text = raw.decode("utf-8", errors="replace").strip()
+    return {"reason": text or "stopped", "detail": "", "timestamp": ""}
 
 
 def _lua_quote(text):
@@ -322,41 +335,137 @@ def handshake_via_named_pipe(target_pid, pipe_name, expected_token, trigger_fn, 
         _kernel32.CloseHandle(pipe_handle)
 
 
-class ReaperSession:
-    """File-backed atomic mailbox + heartbeat session to a bootstrapped REAPER Lua loop."""
+class ReaperExecutionSession(ExecutionSession):
+    """ExecutionSession backed by REAPER's in-host Lua defer loop and file mailbox."""
 
-    def __init__(self, target_pid, session_dir, runtime_version, liveness_check=is_process_alive):
+    def __init__(
+        self,
+        target_pid,
+        session_dir,
+        runtime_version,
+        liveness_check=is_process_alive,
+        scheduler=None,
+        heartbeat_interval=1.0,
+        monitor_interval=0.1,
+    ):
+        super().__init__(
+            executor=None,
+            scheduler=WorkerThread() if scheduler is None else scheduler,
+            runtime_version=runtime_version,
+        )
         self.target_pid = target_pid
         self.session_dir = Path(session_dir)
-        self.runtime_version = runtime_version
         self._liveness_check = liveness_check
+        self._heartbeat_interval = heartbeat_interval
+        self._monitor_interval = monitor_interval
         self._req_tmp = self.session_dir / "req.tmp"
         self._req_path = self.session_dir / "req.ready"
         self._res_path = self.session_dir / "res.ready"
         self._stop_path = self.session_dir / "stop.flag"
         self._stopped_path = self.session_dir / "stopped.flag"
         self._hb_path = self.session_dir / "heartbeat.txt"
+        self._lua_hb_path = self.session_dir / "lua_heartbeat.txt"
         self._seq = itertools.count(1)
-        self._closed = threading.Event()
-        self._hb_thread = threading.Thread(target=self._heartbeat_loop, daemon=True)
+        self._closed_event = threading.Event()
+        self._lost_event = threading.Event()
+        self._hb_consecutive_failures = 0
+        self._last_lua_hb_value = None
+        self._last_lua_hb_seen = time.monotonic()
         self._write_heartbeat()
-        self._hb_thread.start()
+        self._monitor_thread = threading.Thread(target=self._monitor_loop, name="flint-reaper-monitor", daemon=True)
+        self._monitor_thread.start()
+
+    @property
+    def heartbeat_consecutive_failures(self):
+        return self._hb_consecutive_failures
+
+    @property
+    def last_lua_heartbeat_age(self):
+        return time.monotonic() - self._last_lua_hb_seen
 
     def _write_heartbeat(self):
+        tmp = self.session_dir / "heartbeat.tmp"
+        payload = f"{time.time():.3f}\n"
+        last_error = None
+        for attempt in range(5):
+            if self._closed_event.is_set():
+                return
+            try:
+                tmp.write_text(payload, encoding="ascii")
+                os.replace(tmp, self._hb_path)
+                self._hb_consecutive_failures = 0
+                return
+            except PermissionError as error:
+                last_error = error
+                time.sleep(0.01 * (attempt + 1))
+            except OSError as error:
+                last_error = error
+                break
+        self._hb_consecutive_failures += 1
+        if self._hb_consecutive_failures in (3, 10) or self._hb_consecutive_failures % 30 == 0:
+            print(
+                f"flint-reaper: heartbeat write failed {self._hb_consecutive_failures}x: {last_error}",
+                file=sys.stderr,
+            )
+
+    def _poll_lua_heartbeat(self):
         try:
-            tmp = self.session_dir / "heartbeat.tmp"
-            tmp.write_text(f"{time.time():.3f}\n", encoding="ascii")
-            os.replace(tmp, self._hb_path)
+            if self._lua_hb_path.is_file():
+                value = self._lua_hb_path.read_text(encoding="ascii", errors="replace").strip()
+                if value and value != self._last_lua_hb_value:
+                    self._last_lua_hb_value = value
+                    self._last_lua_hb_seen = time.monotonic()
         except OSError:
             pass
 
-    def _heartbeat_loop(self):
-        while not self._closed.wait(1.0):
-            self._write_heartbeat()
+    def _report_lost_from_stopped_flag(self):
+        if self._closed_event.is_set() or self._lost_event.is_set():
+            return True
+        if not self._stopped_path.is_file():
+            return False
+        try:
+            raw = self._stopped_path.read_bytes()
+        except OSError:
+            raw = b""
+        info = parse_stopped_flag(raw)
+        reason = info["reason"]
+        detail = info["detail"]
+        message = f"REAPER Lua session stopped ({reason})" + (f": {detail}" if detail else "")
+        self._lost_event.set()
+        self._mark_lost("reaper_lua_stopped", message)
+        return True
+
+    def _check_liveness(self):
+        if self._closed_event.is_set() or self._lost_event.is_set():
+            return False
+        if self._report_lost_from_stopped_flag():
+            return False
+        if not self._liveness_check(self.target_pid):
+            self._lost_event.set()
+            self._mark_lost("host_session_lost", f"REAPER process {self.target_pid} exited")
+            return False
+        self._poll_lua_heartbeat()
+        return True
+
+    def _monitor_loop(self):
+        last_hb = time.monotonic()
+        while not self._closed_event.wait(self._monitor_interval):
+            if not self._check_liveness():
+                return
+            now = time.monotonic()
+            if now - last_hb >= self._heartbeat_interval:
+                last_hb = now
+                self._write_heartbeat()
 
     def execute(self, code, filename=None):
-        if self._closed.is_set():
-            raise ExecutionError("REAPER session is closed", code="host_disconnected")
+        if self._closed_event.is_set():
+            raise ExecutionError("REAPER session is closed", code="host_session_lost")
+        if not self._check_liveness():
+            reason = self.lost_reason
+            raise ExecutionError(
+                reason[1] if reason else "REAPER session is lost",
+                code="host_session_lost",
+            )
 
         req_id = str(next(self._seq))
         try:
@@ -370,8 +479,14 @@ class ReaperSession:
 
         last_alive_check = time.monotonic()
         while True:
-            if self._closed.is_set():
-                raise ExecutionError("REAPER session closed during execution", code="host_disconnected")
+            if self._closed_event.is_set():
+                raise ExecutionError("REAPER session closed during execution", code="host_session_lost")
+            if self._lost_event.is_set() or self._report_lost_from_stopped_flag():
+                reason = self.lost_reason
+                raise ExecutionError(
+                    reason[1] if reason else "REAPER Lua session stopped during execution",
+                    code="host_session_lost",
+                )
             if self._res_path.is_file():
                 try:
                     raw = self._res_path.read_bytes()
@@ -387,38 +502,14 @@ class ReaperSession:
             if now - last_alive_check >= 0.25:
                 last_alive_check = now
                 if not self._liveness_check(self.target_pid):
-                    raise ExecutionError(
-                        f"REAPER process {self.target_pid} exited during execution",
-                        code="host_disconnected",
-                    )
+                    self._lost_event.set()
+                    message = f"REAPER process {self.target_pid} exited during execution"
+                    self._mark_lost("host_session_lost", message)
+                    raise ExecutionError(message, code="host_session_lost")
             time.sleep(0.005)
 
-    def close(self):
-        if self._closed.is_set():
-            return
-        self._closed.set()
-        try:
-            self._stop_path.write_text("stop\n", encoding="ascii")
-        except OSError:
-            pass
-        if self._liveness_check(self.target_pid):
-            deadline = time.monotonic() + 0.35
-            while time.monotonic() < deadline and not self._stopped_path.is_file():
-                time.sleep(0.01)
-        shutil.rmtree(self.session_dir, ignore_errors=True)
-
-
-class ReaperExecutor:
-    """Forwards raw Lua source to `ReaperSession` and translates responses into Flint output or `ExecutionError`."""
-
-    def __init__(self, session):
-        self._session = session
-
-    def prepare(self, request):
-        return request
-
-    def run(self, prepared_result, out, err):
-        res = self._session.execute(prepared_result["code"], prepared_result.get("filename"))
+    def submit(self, prepared_result, out, err):
+        res = self.execute(prepared_result["code"], prepared_result.get("filename"))
         stdout = res.get("stdout") or ""
         if stdout:
             out.write(stdout)
@@ -429,22 +520,23 @@ class ReaperExecutor:
                 code=res.get("code") or "lua_runtime",
             )
 
-
-class _SessionScheduler:
-    """Wraps `WorkerThread` so `Bridge.stop()` tears down the REAPER Lua session cleanly."""
-
-    def __init__(self, session):
-        self._session = session
-        self._worker = WorkerThread()
-
-    def post(self, callback):
-        self._worker.post(callback)
-
     def close(self):
+        if self._closed_event.is_set():
+            super().close()
+            return
+        self._closed_event.set()
         try:
-            self._session.close()
-        finally:
-            self._worker.close()
+            self._stop_path.write_text("stop\n", encoding="ascii")
+        except OSError:
+            pass
+        if self._liveness_check(self.target_pid) and not self._lost_event.is_set():
+            deadline = time.monotonic() + 0.35
+            while time.monotonic() < deadline and not self._stopped_path.is_file():
+                time.sleep(0.01)
+        if self._monitor_thread.is_alive() and threading.current_thread() is not self._monitor_thread:
+            self._monitor_thread.join(timeout=0.5)
+        shutil.rmtree(self.session_dir, ignore_errors=True)
+        super().close()
 
 
 def _attach_session(target_pid):
@@ -473,17 +565,15 @@ def _attach_session(target_pid):
             script_path.unlink()
         except OSError:
             pass
-        return ReaperSession(target_pid, session_dir, format_runtime_version(handshake))
+        return ReaperExecutionSession(target_pid, session_dir, format_runtime_version(handshake))
     except BaseException:
         shutil.rmtree(session_dir, ignore_errors=True)
         raise
 
 
 def create_manager(target):
-    session = _attach_session(target.pid)
-    return BridgeManager.standard(
+    return BridgeManager(
         "reaper",
-        create_scheduler=lambda: _SessionScheduler(session),
-        create_executor=lambda: ReaperExecutor(session),
-        runtime_version=session.runtime_version,
+        create_session=lambda: _attach_session(target.pid),
+        dispatch_initialization=lambda callback: callback(),
     )

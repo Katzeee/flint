@@ -91,7 +91,14 @@ message Envelope {
     PeerExecuteRequest peer_execute_request = 74;
     PeerExecuteResponse peer_execute_response = 75;
 
+    SessionStateUpdate session_state_update = 76;
+    CloseBridge close_bridge = 77;
+    DetachRequest detach_request = 78;
+    DetachResponse detach_response = 79;
+
     // Planned future payload numbers 80..99: PeerOpenStreamRequest / PeerOpenStreamResponse
     // for on-demand binary data streams (e.g. A <-> B file transfer).
+    PeerDetachRequest peer_detach_request = 100;
+    PeerDetachResponse peer_detach_response = 101;
   }
 }

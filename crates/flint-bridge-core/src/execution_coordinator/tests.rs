@@ -33,7 +33,12 @@ impl Fixture {
                 token: String::new(),
             },
         });
-        let mut state = BridgeState::new("instance".into(), settings.clone());
+        let mut state = BridgeState::new(
+            "instance".into(),
+            "test".into(),
+            crate::settings::InitialSessionState::Ready,
+            settings.clone(),
+        );
         state.complete_registration(&settings).unwrap();
         let state = Arc::new(Mutex::new(state));
         let (outbound, outputs) = tokio::sync::mpsc::unbounded_channel();

@@ -35,7 +35,12 @@ fn settings_change_rejects_a_registration_waiting_to_commit() {
         ),
     ] {
         let snapshot = initial();
-        let mut state = BridgeState::new("instance".into(), snapshot.clone());
+        let mut state = BridgeState::new(
+            "instance".into(),
+            "test".into(),
+            InitialSessionState::Ready,
+            snapshot.clone(),
+        );
         let (updates, latest) = watch::channel(snapshot.clone());
         for replacement in &replacements {
             assert_eq!(
@@ -57,7 +62,7 @@ fn settings_change_rejects_a_registration_waiting_to_commit() {
                     HostExecuteRequest::default(),
                     mpsc::unbounded_channel().0
                 )
-                .is_none()
+                .is_err()
         );
         assert!(latest.borrow().settings == *replacement, "{case}");
         assert!(
@@ -72,7 +77,12 @@ fn settings_change_rejects_a_registration_waiting_to_commit() {
 fn old_session_cleanup_cannot_overwrite_new_settings_or_registration() {
     for registered in [true, false] {
         let old = initial();
-        let mut state = BridgeState::new("instance".into(), old.clone());
+        let mut state = BridgeState::new(
+            "instance".into(),
+            "test".into(),
+            InitialSessionState::Ready,
+            old.clone(),
+        );
         state.complete_registration(&old).unwrap();
         let (updates, latest) = watch::channel(old.clone());
         assert_eq!(
@@ -91,7 +101,12 @@ fn old_session_cleanup_cannot_overwrite_new_settings_or_registration() {
 #[test]
 fn current_session_failure_keeps_execution_but_does_not_reroute_its_reports() {
     let snapshot = initial();
-    let mut state = BridgeState::new("instance".into(), snapshot.clone());
+    let mut state = BridgeState::new(
+        "instance".into(),
+        "test".into(),
+        InitialSessionState::Ready,
+        snapshot.clone(),
+    );
     state.complete_registration(&snapshot).unwrap();
     let (old_outbound, old_received) = mpsc::unbounded_channel();
     let id = state
@@ -113,7 +128,7 @@ fn current_session_failure_keeps_execution_but_does_not_reroute_its_reports() {
     assert!(
         state
             .begin_execution("overlap".into(), HostExecuteRequest::default(), new_outbound.clone())
-            .is_none()
+            .is_err()
     );
     assert!(state.buffer_output(id, "late output", ""));
     assert!(!state.finish_execution(id, Ok(())), "the old receiver is closed");
@@ -148,7 +163,12 @@ fn current_session_failure_keeps_execution_but_does_not_reroute_its_reports() {
 #[test]
 fn stop_is_terminal_even_when_registration_or_session_cleanup_arrives_late() {
     let snapshot = initial();
-    let mut state = BridgeState::new("instance".into(), snapshot.clone());
+    let mut state = BridgeState::new(
+        "instance".into(),
+        "test".into(),
+        InitialSessionState::Ready,
+        snapshot.clone(),
+    );
     let (updates, _) = watch::channel(snapshot.clone());
     state.complete_registration(&snapshot).unwrap();
     let (outbound, _received) = mpsc::unbounded_channel();
@@ -170,7 +190,7 @@ fn stop_is_terminal_even_when_registration_or_session_cleanup_arrives_late() {
     assert!(
         state
             .begin_execution("new".into(), HostExecuteRequest::default(), outbound)
-            .is_none()
+            .is_err()
     );
     state.finish_execution(active, Ok(()));
     assert!(!state.busy());

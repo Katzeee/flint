@@ -4,7 +4,7 @@ use crate::{
     execution_binding::OwnedExecutionBinding,
     execution_coordinator::ExecutionCoordinator,
     settings::{ApplyResult, BridgeOptions, HostSettings, SettingsSnapshot},
-    state::BridgeState,
+    state::{BridgeState, ReportedSessionState},
 };
 use anyhow::Context;
 use flint_contracts::{instance::TargetProcess, lock::FileLock};
@@ -44,7 +44,7 @@ pub struct BridgeCore {
     on_stop: Arc<Mutex<Option<StopCallback>>>,
     target_watcher: Mutex<Option<TargetWatcher>>,
     thread: Mutex<Option<thread::JoinHandle<()>>>,
-    _claim: FileLock,
+    claim: Arc<Mutex<Option<FileLock>>>,
 }
 
 impl BridgeCore {
@@ -105,7 +105,12 @@ impl BridgeCore {
             ClaimOutcome::Occupied(owner) => return Err(CreationError::Claimed(owner)),
         };
         let settings = Arc::new(SettingsSnapshot { revision: 0, settings });
-        let state = Arc::new(Mutex::new(BridgeState::new(instance_id.clone(), settings.clone())));
+        let state = Arc::new(Mutex::new(BridgeState::new(
+            instance_id.clone(),
+            identity.runtime_version.clone(),
+            identity.initial_session_state,
+            settings.clone(),
+        )));
         let (settings_tx, settings_rx) = watch::channel(settings);
         let (execution_coordinator, schedule, dispatcher) =
             ExecutionCoordinator::start(execution_binding, state.clone())
@@ -113,9 +118,14 @@ impl BridgeCore {
                 .map_err(CreationError::System)?;
         let shutdown = CancellationToken::new();
         let reconnect_notify = Arc::new(Notify::new());
+        let on_stop: Arc<Mutex<Option<StopCallback>>> = Arc::new(Mutex::new(None));
+        let claim = Arc::new(Mutex::new(Some(claim)));
         let thread_state = state.clone();
+        let thread_coordinator = execution_coordinator.clone();
         let thread_shutdown = shutdown.clone();
         let thread_reconnect_notify = reconnect_notify.clone();
+        let thread_on_stop = on_stop.clone();
+        let thread_claim = claim.clone();
         let thread = thread::Builder::new().name("flint-bridge-core".into()).spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -136,9 +146,12 @@ impl BridgeCore {
                         identity,
                         settings_rx,
                         thread_state,
+                        thread_coordinator,
                         schedule,
                         thread_shutdown,
                         thread_reconnect_notify,
+                        thread_on_stop,
+                        thread_claim,
                     ) => {},
                 }
             });
@@ -153,7 +166,6 @@ impl BridgeCore {
                 ));
             }
         };
-        let on_stop: Arc<Mutex<Option<StopCallback>>> = Arc::new(Mutex::new(None));
         let target_watcher = match target_watch
             .map(|handle| handle.spawn(state.clone(), shutdown.clone(), on_stop.clone()))
             .transpose()
@@ -178,7 +190,7 @@ impl BridgeCore {
             on_stop,
             target_watcher: Mutex::new(target_watcher),
             thread: Mutex::new(Some(thread)),
-            _claim: claim,
+            claim,
         })
     }
 
@@ -226,6 +238,24 @@ impl BridgeCore {
         serde_json::to_string(&self.bridge_state.lock().unwrap().status()).unwrap()
     }
 
+    pub(crate) fn report_session_state(&self, reported: ReportedSessionState) -> bool {
+        let effect = self.bridge_state.lock().unwrap().report_session_state(reported);
+        let Some(effect) = effect else {
+            return false;
+        };
+        self.execution_coordinator.apply_transition(effect);
+        true
+    }
+
+    pub(crate) fn abandon(&self, reason: Option<String>) -> bool {
+        let effect = self.bridge_state.lock().unwrap().abandon(reason);
+        let Some(effect) = effect else {
+            return false;
+        };
+        self.execution_coordinator.apply_transition(effect);
+        true
+    }
+
     /// Ends the connection and cancels code that has not started. Returns whether
     /// host code is no longer active, so destruction cannot outrun it.
     pub(crate) fn stop(&self) -> bool {
@@ -238,7 +268,9 @@ impl BridgeCore {
             watcher.stop();
         }
         if let Some(thread) = self.thread.lock().unwrap().take() {
-            let _ = thread.join();
+            if thread.thread().id() != thread::current().id() {
+                let _ = thread.join();
+            }
         }
         self.execution_coordinator.cancel_unstarted();
         !self.busy()
@@ -255,6 +287,7 @@ impl Drop for BridgeCore {
             }
         }
         self.execution_coordinator.forget_steps();
+        self.claim.lock().unwrap().take();
     }
 }
 

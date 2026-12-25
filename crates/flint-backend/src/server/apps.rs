@@ -38,7 +38,9 @@ impl BackendHandle {
                         name: registration.name.clone(),
                         runtime_version: registration.runtime_version.clone(),
                         bridge_version: registration.bridge_version.clone(),
-                        execution_ready: session.sender.is_some(),
+                        execution_ready: session.execution_ready(),
+                        session_state: session.session_state as i32,
+                        session_reason: session.session_reason.clone(),
                     }),
                     ..Default::default()
                 }
@@ -284,12 +286,14 @@ async fn confirm_attach(
         };
 
         if accepted {
-            // Confirming on `(instance_id, name)` relies on `name` being the only HostSettings
-            // field that changes across attaches to one backend lifetime (endpoint is fixed per
-            // backend process, and identical-settings re-attach is a no-op once accepted).
+            // Confirming on `(instance_id, name, execution_ready)` ensures both settings
+            // and a usable execution session (`Ready` or `Busy`) are active.
             if let Some(app) = backend.registered().into_iter().find(|app| {
                 app.instance_id == target.instance_id
-                    && app.registration.as_ref().is_some_and(|reg| reg.name == expected_name)
+                    && app
+                        .registration
+                        .as_ref()
+                        .is_some_and(|reg| reg.name == expected_name && reg.execution_ready)
             }) {
                 return Ok(app);
             }
@@ -317,12 +321,105 @@ async fn confirm_attach(
     }
 }
 
-/// Attaches a Bridge (via in-process injection or supervised Companion) and answers once connected.
+/// Detaches an instance's Bridge/session while the caller already holds `instance_lock`.
+async fn detach_unlocked(backend: &BackendHandle, instance_id: &str) -> bool {
+    let companion_detached = backend.0.companions.detach(instance_id, Duration::from_secs(2)).await;
+
+    let session_info = {
+        let state = backend.0.state.lock().unwrap();
+        state
+            .session_for_instance(instance_id)
+            .map(|(id, session)| (id.clone(), session.sender.clone()))
+    };
+
+    let Some((session_id, sender)) = session_info else {
+        return companion_detached;
+    };
+
+    if !companion_detached {
+        if let Some(sender) = sender {
+            let _ = sender
+                .send(envelope(
+                    Uuid::new_v4().simple().to_string(),
+                    Payload::CloseBridge(CloseBridge {
+                        reason: Some("detached".into()),
+                    }),
+                ))
+                .await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while tokio::time::Instant::now() < deadline {
+                if !backend.0.state.lock().unwrap().sessions.contains_key(&session_id) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+    disconnect(backend, &session_id);
+    true
+}
+
+/// Ends an instance's execution session and disconnects/reclaims its Bridge without killing the host.
+pub(super) async fn detach(backend: &BackendHandle, request: DetachRequest) -> Result<DetachResponse, Failure> {
+    if let NodeTarget::Peer(node_id) = parse_node_target(request.node_id.as_deref()) {
+        return peer::initiator::detach(backend, node_id, request.instance_id).await;
+    }
+    detach_local(backend, request.instance_id).await
+}
+
+pub(super) async fn detach_local(backend: &BackendHandle, instance_id: String) -> Result<DetachResponse, Failure> {
+    if instance_id.trim().is_empty() {
+        return Err(Failure::with_message(
+            FailureCode::InvalidArguments,
+            "instance_id must not be empty",
+        ));
+    }
+    if instance_id == backend.0.shell.instance_id() {
+        return Err(Failure::with_message(
+            FailureCode::InvalidArguments,
+            "built-in shell cannot be detached",
+        ));
+    }
+    let instance_lock = backend.0.companions.lock_for(&instance_id);
+    let _guard = instance_lock.lock().await;
+    let detached = detach_unlocked(backend, &instance_id).await;
+    Ok(DetachResponse { instance_id, detached })
+}
+
+async fn finish_attached_app(
+    backend: &BackendHandle,
+    app: App,
+    candidate: Option<HostCandidate>,
+    instance_id: String,
+    registry: Arc<HostRegistry>,
+) -> Result<App, Failure> {
+    let discovered = candidate
+        .map(|candidate| (instance_id, candidate))
+        .into_iter()
+        .collect();
+    let node_name = backend.0.shell.node_name().to_string();
+    blocking(move || {
+        let mut joined = join(vec![app], discovered, is_local);
+        populate_local_metadata(&mut joined, &node_name, &registry);
+        joined.remove(0)
+    })
+    .await
+}
+
+/// Attaches a Bridge (via in-process injection or supervised Companion) and answers once a usable session is ready.
 pub(super) async fn attach(backend: &BackendHandle, request: AttachRequest) -> Result<App, Failure> {
     if let NodeTarget::Peer(node_id) = parse_node_target(request.node_id.as_deref()) {
-        return peer::initiator::attach(backend, node_id, request.pid, request.host_kind, request.name).await;
+        return peer::initiator::attach(
+            backend,
+            node_id,
+            request.pid,
+            request.host_kind,
+            request.name,
+            request.force,
+        )
+        .await;
     }
-    attach_local(backend, request.pid, request.host_kind, request.name).await
+    attach_local(backend, request.pid, request.host_kind, request.name, request.force).await
 }
 
 pub(super) async fn attach_local(
@@ -330,6 +427,7 @@ pub(super) async fn attach_local(
     pid: u32,
     host_kind: Option<String>,
     name: Option<String>,
+    force: bool,
 ) -> Result<App, Failure> {
     let registry = backend.0.hosts.clone();
     let registry_for_candidate = registry.clone();
@@ -356,11 +454,44 @@ pub(super) async fn attach_local(
         .await?
         .map_err(|error| Failure::caused_by(FailureCode::AttachFailed, error.as_ref()))?;
 
-    // Serialize concurrent attaches targeting the same process lifetime.
+    // Serialize concurrent attaches and detaches targeting the same process lifetime.
     let instance_lock = backend.0.companions.lock_for(&target.instance_id);
     let _guard = instance_lock.lock().await;
 
-    let expected_name = name.unwrap_or_else(|| host_id.clone());
+    if force {
+        let _ = detach_unlocked(backend, &target.instance_id).await;
+    } else {
+        // If a usable session is currently executing host code (`Busy`), treat the instance as
+        // already attached and return cleanly without trying to apply settings mid-execution.
+        let existing_busy = {
+            let state = backend.0.state.lock().unwrap();
+            state
+                .session_for_instance(&target.instance_id)
+                .is_some_and(|(_, s)| s.sender.is_some() && s.session_state == SessionState::Busy)
+        };
+        if existing_busy {
+            if let Some(app) = backend
+                .registered()
+                .into_iter()
+                .find(|app| app.instance_id == target.instance_id)
+            {
+                return finish_attached_app(backend, app, candidate, target.instance_id, registry).await;
+            }
+        }
+    }
+
+    let existing_session = {
+        let state = backend.0.state.lock().unwrap();
+        state
+            .session_for_instance(&target.instance_id)
+            .map(|(_, s)| (s.session_state, s.registration.name.clone()))
+    };
+    let expected_name = name.unwrap_or_else(|| {
+        existing_session
+            .as_ref()
+            .map(|(_, current_name)| current_name.clone())
+            .unwrap_or_else(|| host_id.clone())
+    });
     let bridge_endpoint = flint_contracts::config::bridge_target(backend.0.bound_bridge);
     let settings = HostSettings {
         address: bridge_endpoint.ip().to_string(),
@@ -389,27 +520,59 @@ pub(super) async fn attach_local(
         }
         Attach::Companion(companion) => {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let process = backend
-                .0
-                .companions
-                .start_or_configure(companion, &target, &request_id, &state, settings, remaining)
-                .await?;
+            let needs_restart = existing_session
+                .as_ref()
+                .is_some_and(|(s, _)| matches!(s, SessionState::Lost | SessionState::Closed));
+            let restarted = if needs_restart {
+                let settings_to_apply = existing_session
+                    .as_ref()
+                    .is_some_and(|(_, current_name)| current_name != &expected_name)
+                    .then(|| settings.clone());
+                backend
+                    .0
+                    .companions
+                    .restart_session(&target.instance_id, &request_id, settings_to_apply, remaining)
+                    .await?
+            } else {
+                None
+            };
+            let process = match restarted {
+                Some(process) => process,
+                None => match backend
+                    .0
+                    .companions
+                    .start_or_configure(companion, &target, &request_id, &state, settings, remaining)
+                    .await
+                {
+                    Ok(process) => process,
+                    Err(err) => {
+                        // Handle the narrow race where an execution started right as apply_settings ran.
+                        let now_busy = {
+                            let state = backend.0.state.lock().unwrap();
+                            state
+                                .session_for_instance(&target.instance_id)
+                                .is_some_and(|(_, s)| s.sender.is_some() && s.session_state == SessionState::Busy)
+                        };
+                        if now_busy {
+                            if let Some(app) = backend
+                                .registered()
+                                .into_iter()
+                                .find(|app| app.instance_id == target.instance_id)
+                            {
+                                return finish_attached_app(backend, app, candidate, target.instance_id, registry)
+                                    .await;
+                            }
+                        }
+                        return Err(err);
+                    }
+                },
+            };
             PendingAttach::Companion { process }
         }
     };
 
     let app = confirm_attach(backend, pending, &target, &expected_name, deadline).await?;
-    let discovered = candidate
-        .map(|candidate| (target.instance_id, candidate))
-        .into_iter()
-        .collect();
-    let node_name = backend.0.shell.node_name().to_string();
-    blocking(move || {
-        let mut joined = join(vec![app], discovered, is_local);
-        populate_local_metadata(&mut joined, &node_name, &registry);
-        joined.remove(0)
-    })
-    .await
+    finish_attached_app(backend, app, candidate, target.instance_id, registry).await
 }
 
 #[cfg(test)]

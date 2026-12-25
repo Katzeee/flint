@@ -9,7 +9,7 @@ import pytest
 
 from flint_bridge.connection.execution_adapter import ExecutionAdapter
 from flint_bridge.connection.execution_binding import RELEASE
-from flint_bridge.execution.capabilities import ExecutionCapabilities, ExecutionError
+from flint_bridge.execution.session import ExecutionError, ExecutionSession
 
 
 class BridgeApi:
@@ -51,7 +51,7 @@ def bound():
 
     def create(executor, scheduler=None):
         bridge_api = BridgeApi()
-        execution_adapter = ExecutionAdapter(bridge_api, ExecutionCapabilities(executor, scheduler or Scheduler()))
+        execution_adapter = ExecutionAdapter(bridge_api, ExecutionSession(executor, scheduler or Scheduler()))
         # The native owner holds an address, not a Python callback that would pin the execution adapter itself.
         release = RELEASE(ctypes.cast(execution_adapter.execution_binding.release, ctypes.c_void_p).value)
         registrations[execution_adapter.execution_binding.context] = release, weakref.ref(execution_adapter)
@@ -258,3 +258,52 @@ def test_execution_error_passes_host_code_message_and_traceback_for_sync_and_fut
         "lua_runtime",
         "boom",
     )
+
+
+def test_execution_adapter_bridges_session_lost_and_replace_session(bound):
+    class TrackingCore:
+        def __init__(self):
+            self.reports = []
+
+        def report_session_state(self, state, *, code=None, message=None, runtime_version=None):
+            self.reports.append((state, code, message, runtime_version))
+            return True
+
+    class LostableSession(ExecutionSession):
+        def __init__(self, runtime_version=None, initial_state="ready"):
+            super().__init__(Idle(), Scheduler(), runtime_version=runtime_version, initial_state=initial_state)
+            self.closed_count = 0
+
+        def trigger_lost(self, code, message):
+            self._mark_lost(code, message)
+
+        def trigger_ready(self, runtime_version=None):
+            self._mark_ready(runtime_version)
+
+        def close(self):
+            self.closed_count += 1
+            super().close()
+
+    core = TrackingCore()
+    events = []
+    first = LostableSession(runtime_version="Lua 5.4", initial_state="starting")
+    adapter = ExecutionAdapter(BridgeApi(), first)
+    adapter.on_session_event(events.append)
+    adapter.attach_core(core)
+
+    first.trigger_ready("Lua 5.4 (REAPER 7.86)")
+    assert core.reports[-1] == ("ready", None, None, "Lua 5.4 (REAPER 7.86)")
+
+    first.trigger_lost("reaper_lua_stopped", "heartbeat_timeout")
+    assert core.reports[-1] == ("lost", "reaper_lua_stopped", "heartbeat_timeout", None)
+    assert events[-1] == {"state": "lost", "code": "reaper_lua_stopped", "message": "heartbeat_timeout"}
+
+    second = LostableSession(runtime_version="Lua 5.4 (REAPER 7.87)")
+    adapter.replace_session(second)
+    assert first.closed_count == 1
+    assert core.reports[-1] == ("ready", None, None, "Lua 5.4 (REAPER 7.87)")
+    # Late lost on old session must be ignored.
+    first.trigger_lost("stale", "stale")
+    assert core.reports[-1] == ("ready", None, None, "Lua 5.4 (REAPER 7.87)")
+    adapter.detach_session()
+    second.close()

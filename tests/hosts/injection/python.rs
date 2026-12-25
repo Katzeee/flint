@@ -128,8 +128,8 @@ fn attaches_a_plain_python_process_and_executes() -> Result<()> {
         "attach did not register the new name in the target: {instances:?}"
     );
 
-    // While host code runs the Bridge refuses new settings, and its existing
-    // registration must not make the attach look successful.
+    // While host code runs the session is Busy (`execution_ready = true`), so
+    // `flint attach` succeeds without altering settings; `--force` detaches and re-attaches.
     let release = app.directory.join("release-busy-execution");
     let code = format!(
         "import time\nfrom pathlib import Path\nprint('busy', flush=True)\nwhile not Path({}).exists():\n    time.sleep(0.05)",
@@ -153,7 +153,7 @@ fn attaches_a_plain_python_process_and_executes() -> Result<()> {
             .as_str()
             .is_some_and(|stdout| stdout.contains("busy")))
     })?;
-    let refused = app.call(
+    let while_busy = app.call(
         "attach",
         &[
             "--pid",
@@ -161,21 +161,49 @@ fn attaches_a_plain_python_process_and_executes() -> Result<()> {
             "--host-kind",
             "standalone_python",
             "--name",
-            "Reattached",
+            "ShouldNotApplyWhileBusy",
         ],
-        1,
+        0,
     )?;
     anyhow::ensure!(
-        refused["error"]["code"] == "attach_failed"
-            && refused["error"]["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("executing host code")),
-        "attach must report the busy Bridge's refusal: {refused}"
+        while_busy["registration"]["name"] == "Reattached"
+            && while_busy["registration"]["execution_ready"] == true
+            && while_busy["registration"]["session_state"] == "busy",
+        "attach while Busy must succeed without changing settings: {while_busy}"
     );
-    fs::write(&release, b"release")?;
+    let forced = app.call(
+        "attach",
+        &[
+            "--pid",
+            &pid.to_string(),
+            "--host-kind",
+            "standalone_python",
+            "--name",
+            "ForcedReattached",
+            "--force",
+        ],
+        0,
+    )?;
+    anyhow::ensure!(
+        forced["registration"]["name"] == "ForcedReattached"
+            && forced["registration"]["execution_ready"] == true
+            && forced["registration"]["session_state"] == "ready",
+        "attach --force must detach and re-attach cleanly: {forced}"
+    );
     wait_until(Duration::from_secs(30), || {
-        Ok(app.details(&workflow, &busy, 0)?["status"] == "succeeded")
+        Ok(app.details(&workflow, &busy, 1)?["status"] == "failed")
     })?;
+    fs::write(&release, b"release")?;
+    let after_force = app.execute(
+        forced["instance_id"].as_str().unwrap(),
+        &workflow,
+        "print('after-force')",
+        0,
+    )?;
+    anyhow::ensure!(
+        app.details(&workflow, &after_force, 0)?["stdout"] == "after-force\n",
+        "execution must succeed after attach --force"
+    );
     Ok(())
 }
 
@@ -195,12 +223,12 @@ fn attach_reports_why_the_injected_bridge_could_not_start() -> Result<()> {
         &format!(
             "sys.path.insert(0, {bundle})\n\
              from flint_bridge.connection.native_core import NativeCore\n\
-             from flint_bridge.execution.capabilities import ExecutionCapabilities\n\
+             from flint_bridge.execution.session import ExecutionSession\n\
              from flint_bridge.execution.executor import CodeExecutor\n\
              from flint_bridge.execution.scheduling import CallbackQueue\n\
              core = NativeCore({{'host': 'standalone_python', 'runtime_version': 'holder',\n\
                                  'settings': {{'address': '127.0.0.1', 'port': 1, 'name': 'holder'}}}},\n\
-                               ExecutionCapabilities(CodeExecutor(), CallbackQueue()))"
+                               ExecutionSession(CodeExecutor(), CallbackQueue()))"
         ),
     )?;
     let failed = app.call(

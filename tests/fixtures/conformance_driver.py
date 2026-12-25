@@ -10,9 +10,8 @@ import threading
 from queue import Queue
 
 sys.path.insert(0, sys.argv[1])
-from flint_bridge import BridgeBusyError
+from flint_bridge import BridgeBusyError, ExecutionSession
 from flint_bridge.connection import native_core
-from flint_bridge.execution.capabilities import ExecutionCapabilities
 from flint_bridge.execution.executor import CodeExecutor
 from flint_bridge.execution.scheduling import WorkerThread
 
@@ -38,7 +37,7 @@ def create(command):
     global core, scheduler
     worker = WorkerThread()
     try:
-        created = native_core.NativeCore(command["config"], ExecutionCapabilities(Executor(), worker))
+        created = native_core.NativeCore(command["config"], ExecutionSession(Executor(), worker))
     except BaseException:
         worker.close()
         raise

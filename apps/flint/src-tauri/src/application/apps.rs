@@ -50,6 +50,7 @@ impl Application {
         host_kind: Option<String>,
         name: Option<String>,
         node_id: Option<String>,
+        force: bool,
     ) -> Result<App> {
         self.query(
             Payload::AttachRequest(AttachRequest {
@@ -57,9 +58,21 @@ impl Application {
                 host_kind,
                 name,
                 node_id,
+                force,
             }),
             |response| match response {
                 Payload::AttachResponse(response) => response.app,
+                _ => None,
+            },
+        )
+        .await
+    }
+
+    pub async fn detach(&self, instance_id: String, node_id: Option<String>) -> Result<DetachResponse> {
+        self.query(
+            Payload::DetachRequest(DetachRequest { instance_id, node_id }),
+            |response| match response {
+                Payload::DetachResponse(response) => Some(response),
                 _ => None,
             },
         )

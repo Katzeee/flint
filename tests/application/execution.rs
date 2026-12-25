@@ -81,3 +81,49 @@ fn execution_lookup_distinguishes_missing_records_from_storage_failures() -> Res
     );
     Ok(())
 }
+
+#[test]
+fn detach_disconnects_stuck_in_process_bridge_without_killing_host() -> Result<()> {
+    let app = App::new();
+    let host = PythonHost::start(&app, &python())?;
+    let id = host.report["instance_id"].as_str().unwrap().to_owned();
+    let workflow = app.workflow("detach-inproc")?;
+    let release = app.directory.join("release-detached-inproc");
+    let code = format!(
+        "import time\nfrom pathlib import Path\nprint('INPROC_STUCK', flush=True)\nwhile not Path({}).exists():\n    time.sleep(0.05)\nprint('LATE_IGNORED')",
+        json!(release.to_string_lossy().as_ref())
+    );
+    let execution = app.call(
+        "exec",
+        &["--instance-id", &id, "--workflow-id", &workflow, "--code", &code, "-d"],
+        0,
+    )?;
+    wait_until(Duration::from_secs(15), || {
+        Ok(app.details(&workflow, &execution, 0)?["stdout"]
+            .as_str()
+            .is_some_and(|out| out.contains("INPROC_STUCK")))
+    })?;
+
+    let detached = app.call("detach", &["--instance-id", &id], 0)?;
+    assert_eq!(detached["instance_id"], id);
+    assert_eq!(detached["detached"], true);
+
+    wait_until(Duration::from_secs(10), || {
+        Ok(app.details(&workflow, &execution, 1)?["status"] == "failed")
+    })?;
+    let details = app.details(&workflow, &execution, 1)?;
+    assert_eq!(details["error"]["code"], "execution_disconnected", "{details}");
+    assert!(app.connected("standalone_python")?.is_empty());
+
+    // Host process stays alive; releasing the stuck script produces no late crash or crash on host.
+    fs::write(host.directory.join("ping-host"), b"1")?;
+    wait_until(Duration::from_secs(5), || {
+        Ok(host.directory.join("host-alive").is_file())
+    })?;
+    fs::write(&release, b"go")?;
+
+    // Second detach is idempotent.
+    let again = app.call("detach", &["--instance-id", &id], 0)?;
+    assert_eq!(again["detached"], false);
+    Ok(())
+}

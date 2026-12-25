@@ -8,6 +8,15 @@ enum ExecutionStatus {
   EXECUTION_STATUS_FAILED = 2;
 }
 
+// Lifecycle states of a Bridge's execution session.
+enum SessionState {
+  SESSION_STATE_STARTING = 0;
+  SESSION_STATE_READY = 1;
+  SESSION_STATE_BUSY = 2;
+  SESSION_STATE_LOST = 3;
+  SESSION_STATE_CLOSED = 4;
+}
+
 // Lifecycle states of a peer-to-peer remote assistance session.
 enum PeerState {
   PEER_STATE_PENDING = 0;

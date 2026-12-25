@@ -54,7 +54,7 @@ internal static class Program
                 }
             });
             using var bridge = new NativeCore(args[0], config,
-                new ExecutionCapabilities(new Executor(args[3] + ".release"), new WorkerThread()));
+                new ExecutionSession(new Executor(args[3] + ".release"), new WorkerThread()));
             var deadline = DateTime.UtcNow.AddSeconds(20);
             while ((!bridge.Connected || string.IsNullOrEmpty(bridge.InstanceId)) &&
                    DateTime.UtcNow < deadline)

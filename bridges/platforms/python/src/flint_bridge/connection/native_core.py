@@ -15,6 +15,7 @@ from .execution_adapter import ExecutionAdapter
 
 # Creation error codes from the native core.
 _CREATION_ERRORS = {1: "invalid_configuration", 2: "claimed", 3: "system"}
+_SESSION_STATES = {"starting": 0, "ready": 1, "lost": 3, "closed": 4}
 _STOP_CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_size_t)
 
 
@@ -59,7 +60,7 @@ def _load_bridge_api():
         _bind(bridge_api)
     except AttributeError as error:
         raise BridgeCreationError("abi_mismatch", "Bridge core is missing {}".format(error))
-    if bridge_api.flint_bridge_abi_version() != 2:
+    if bridge_api.flint_bridge_abi_version() != 3:
         raise BridgeCreationError("abi_mismatch", "Unsupported native Bridge ABI")
     return bridge_api
 
@@ -90,6 +91,16 @@ def _bind(bridge_api):
     bridge_api.flint_bridge_reconnect.restype = ctypes.c_bool
     bridge_api.flint_bridge_apply_settings.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     bridge_api.flint_bridge_apply_settings.restype = ctypes.c_uint32
+    bridge_api.flint_bridge_report_session_state.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+    ]
+    bridge_api.flint_bridge_report_session_state.restype = ctypes.c_bool
+    bridge_api.flint_bridge_abandon.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    bridge_api.flint_bridge_abandon.restype = ctypes.c_bool
     bridge_api.flint_bridge_stop.argtypes = [ctypes.c_void_p]
     bridge_api.flint_bridge_stop.restype = ctypes.c_bool
     bridge_api.flint_bridge_destroy.argtypes = [ctypes.c_void_p]
@@ -98,22 +109,27 @@ def _bind(bridge_api):
     bridge_api.flint_bridge_string_free.argtypes = [ctypes.c_void_p]
 
 
+def _encode_optional(value):
+    return None if value is None else str(value).encode("utf-8")
+
+
 class NativeCore:
-    def __init__(self, config, capabilities):
+    def __init__(self, config, session):
         self._bridge_api = _load_bridge_api()
         self._stop_callback = None
         encoded = json.dumps(config, ensure_ascii=False).encode("utf-8")
-        execution_adapter = ExecutionAdapter(self._bridge_api, capabilities)
+        self._execution_adapter = ExecutionAdapter(self._bridge_api, session)
         kind = ctypes.c_uint32()
         error = ctypes.c_void_p()
         self._handle = self._bridge_api.flint_bridge_create(
-            encoded, ctypes.byref(execution_adapter.execution_binding), ctypes.byref(kind), ctypes.byref(error)
+            encoded, ctypes.byref(self._execution_adapter.execution_binding), ctypes.byref(kind), ctypes.byref(error)
         )
         message = self._string(error.value)
         if not self._handle:
             raise BridgeCreationError(
                 _CREATION_ERRORS.get(kind.value, "system"), message or "Cannot start native Bridge core"
             )
+        self._execution_adapter.attach_core(self)
 
     def _string(self, pointer):
         if not pointer:
@@ -131,16 +147,51 @@ class NativeCore:
     def busy(self):
         return bool(self._bridge_api.flint_bridge_busy(self._handle))
 
+    @property
+    def stopped(self):
+        if not self._handle:
+            return True
+        return bool(self._bridge_api.flint_bridge_stopped(self._handle))
+
     def set_stop_callback(self, callback):
         if callback is None:
-            self._bridge_api.flint_bridge_set_stop_callback(self._handle, 0, _STOP_CALLBACK())
+            if self._handle:
+                self._bridge_api.flint_bridge_set_stop_callback(self._handle, 0, _STOP_CALLBACK())
             self._stop_callback = None
             return
         cb = _STOP_CALLBACK(lambda _ctx: callback())
         self._stop_callback = cb
-        if not self._bridge_api.flint_bridge_set_stop_callback(self._handle, 0, cb):
+        if not self._handle or not self._bridge_api.flint_bridge_set_stop_callback(self._handle, 0, cb):
             self._stop_callback = None
             callback()
+
+    def on_session_event(self, callback):
+        return self._execution_adapter.on_session_event(callback)
+
+    def replace_session(self, new_session):
+        self.check_running()
+        self._execution_adapter.replace_session(new_session)
+
+    def report_session_state(self, state, *, code=None, message=None, runtime_version=None):
+        if not self._handle:
+            return False
+        state_code = _SESSION_STATES.get(state)
+        if state_code is None:
+            raise ValueError(f"invalid host-reported session state: {state!r}")
+        return bool(
+            self._bridge_api.flint_bridge_report_session_state(
+                self._handle,
+                state_code,
+                _encode_optional(code),
+                _encode_optional(message),
+                _encode_optional(runtime_version),
+            )
+        )
+
+    def abandon(self, reason=None):
+        if not self._handle:
+            return False
+        return bool(self._bridge_api.flint_bridge_abandon(self._handle, _encode_optional(reason)))
 
     @property
     def instance_id(self):
@@ -155,7 +206,7 @@ class NativeCore:
             raise BridgeStoppedError()
 
     def check_running(self):
-        if self._bridge_api.flint_bridge_stopped(self._handle):
+        if self.stopped:
             raise BridgeStoppedError()
 
     def apply_settings(self, settings):
@@ -170,9 +221,12 @@ class NativeCore:
 
     def stop(self):
         """End the connection; False while started host code is still active."""
+        if not self._handle:
+            return True
         return bool(self._bridge_api.flint_bridge_stop(self._handle))
 
     def destroy(self):
+        self._execution_adapter.detach_session()
         if self._handle:
             self._bridge_api.flint_bridge_destroy(self._handle)
             self._handle = None

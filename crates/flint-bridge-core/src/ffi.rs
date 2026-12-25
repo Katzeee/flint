@@ -6,6 +6,7 @@ use crate::{
     execution_binding::{ExecutionBinding, OwnedExecutionBinding},
     execution_coordinator::Step,
     settings::{ApplyResult, BridgeOptions, HostSettings},
+    state::ReportedSessionState,
 };
 use anyhow::Context;
 use std::{
@@ -53,7 +54,7 @@ impl From<&CreationError> for CreationErrorKind {
 
 #[no_mangle]
 pub extern "C" fn flint_bridge_abi_version() -> u32 {
-    2
+    3
 }
 
 /// Returns null on failure and sets `error_kind` to a nonzero
@@ -178,6 +179,47 @@ pub unsafe extern "C" fn flint_bridge_apply_settings(core: *const BridgeCore, se
         return ApplyResult::Invalid as u32;
     };
     core.apply_settings(settings) as u32
+}
+
+/// # Safety
+/// `core` must be null or a live handle from `flint_bridge_create` for the entire call.
+/// Each non-null string pointer must address a readable NUL-terminated string for the call.
+#[no_mangle]
+pub unsafe extern "C" fn flint_bridge_report_session_state(
+    core: *const BridgeCore,
+    state: u32,
+    code: *const c_char,
+    message: *const c_char,
+    runtime_version: *const c_char,
+) -> bool {
+    let Some(core) = core.as_ref() else {
+        return false;
+    };
+    let reported = match state {
+        0 => ReportedSessionState::Starting,
+        1 => ReportedSessionState::Ready {
+            runtime_version: present(runtime_version),
+        },
+        3 => ReportedSessionState::Lost {
+            code: present(code),
+            message: present(message),
+        },
+        4 => ReportedSessionState::Closed {
+            code: present(code),
+            message: present(message),
+        },
+        // Ready <-> Busy (2) is owned by core; any other value is invalid.
+        _ => return false,
+    };
+    core.report_session_state(reported)
+}
+
+/// # Safety
+/// `core` must be null or a live handle from `flint_bridge_create` for the entire call.
+/// A non-null `reason` must point to a readable NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn flint_bridge_abandon(core: *const BridgeCore, reason: *const c_char) -> bool {
+    core.as_ref().is_some_and(|core| core.abandon(present(reason)))
 }
 
 /// # Safety

@@ -24,7 +24,17 @@ local function write_file_atomic(tmp_path, dst_path, data)
   f:write(data)
   f:close()
   os.remove(dst_path)
-  return os.rename(tmp_path, dst_path) ~= nil
+  if os.rename(tmp_path, dst_path) ~= nil then
+    return true
+  end
+  local direct = io.open(dst_path, "wb")
+  if not direct then
+    return false
+  end
+  direct:write(data)
+  direct:close()
+  os.remove(tmp_path)
+  return true
 end
 
 local function encode_frame(fields)
@@ -66,6 +76,13 @@ local function first_line(text)
   return (string.gsub(line, "\r$", ""))
 end
 
+local function now_precise()
+  if reaper and reaper.time_precise then
+    return reaper.time_precise()
+  end
+  return os.clock()
+end
+
 -- One-shot handshake over the Windows named pipe so Companion verifies our kernel PID.
 local handshake = encode_frame({
   token = config.token,
@@ -88,52 +105,68 @@ local req_path = config.dir .. "req.ready"
 local res_tmp_path = config.dir .. "res.tmp"
 local res_path = config.dir .. "res.ready"
 local stop_path = config.dir .. "stop.flag"
+local stopped_tmp_path = config.dir .. "stopped.tmp"
 local stopped_path = config.dir .. "stopped.flag"
 local hb_path = config.dir .. "heartbeat.txt"
+local lua_hb_tmp_path = config.dir .. "lua_heartbeat.tmp"
+local lua_hb_path = config.dir .. "lua_heartbeat.txt"
+
+local HB_CHECK_INTERVAL = 1.0
+local HB_GRACE_SECONDS = 15.0
+local LUA_HB_INTERVAL = 2.0
 
 -- Persistent per-instance user environment inheriting REAPER's native globals without extra symbols.
 local user_env = setmetatable({}, { __index = _G })
 local stopped = false
-local tick_count = 0
-local last_hb_seen = os.time()
-local last_hb_value = nil
+local last_hb_seen = now_precise()
+local last_hb_check = last_hb_seen
+local last_lua_hb_write = 0.0
+local last_hb_value = read_file(hb_path)
 
-local function mark_stopped()
+local function mark_stopped(reason, detail)
   if stopped then
     return
   end
   stopped = true
-  local f = io.open(stopped_path, "wb")
-  if f then
-    f:write("stopped\n")
-    f:close()
-  end
+  local payload = encode_frame({
+    reason = reason or "atexit",
+    detail = detail or "",
+    timestamp = string.format("%.3f", os.time()),
+  })
+  write_file_atomic(stopped_tmp_path, stopped_path, payload)
 end
 
-reaper.atexit(mark_stopped)
+reaper.atexit(function()
+  mark_stopped("atexit", "reaper deferred script terminated")
+end)
 
-local function should_stop()
+local function write_lua_heartbeat(now)
+  if (now - last_lua_hb_write) < LUA_HB_INTERVAL then
+    return
+  end
+  last_lua_hb_write = now
+  write_file_atomic(lua_hb_tmp_path, lua_hb_path, string.format("%.3f\n", os.time()))
+end
+
+local function check_stop(now)
   local sf = io.open(stop_path, "rb")
   if sf then
     sf:close()
-    return true
+    return "stop_flag", "stop requested by companion"
   end
-  tick_count = tick_count + 1
-  if tick_count >= 30 then
-    tick_count = 0
+  if (now - last_hb_check) >= HB_CHECK_INTERVAL then
+    last_hb_check = now
+    -- Tolerate transient Windows sharing conflicts during atomic os.replace:
+    -- only expire after the full wall-clock grace period without an observed advance.
     local hb = read_file(hb_path)
-    if not hb then
-      return true
-    end
-    local now = os.time()
-    if hb ~= last_hb_value then
+    if hb and #hb > 0 and hb ~= last_hb_value then
       last_hb_value = hb
       last_hb_seen = now
-    elseif (now - last_hb_seen) > 6 then
-      return true
+    elseif (now - last_hb_seen) > HB_GRACE_SECONDS then
+      return "heartbeat_timeout", string.format("companion heartbeat stale for %.1fs", now - last_hb_seen)
     end
   end
-  return false
+  return nil, nil
 end
 
 local function execute_request(req)
@@ -215,11 +248,19 @@ local function execute_request(req)
   }
 end
 
-local function poll()
-  if stopped or should_stop() then
-    mark_stopped()
+local function poll_once()
+  if stopped then
     return
   end
+
+  local now = now_precise()
+  local stop_reason, stop_detail = check_stop(now)
+  if stop_reason then
+    mark_stopped(stop_reason, stop_detail)
+    return
+  end
+
+  write_lua_heartbeat(now)
 
   local raw = read_file(req_path)
   if raw then
@@ -227,8 +268,24 @@ local function poll()
     local req = decode_frame(raw)
     local res = execute_request(req)
     write_file_atomic(res_tmp_path, res_path, encode_frame(res))
+    -- Pause heartbeat timeout while executing user code: refresh timestamps on completion.
+    local finished_at = now_precise()
+    last_hb_seen = finished_at
+    last_hb_check = finished_at
+    local latest_hb = read_file(hb_path)
+    if latest_hb and #latest_hb > 0 then
+      last_hb_value = latest_hb
+    end
+    write_lua_heartbeat(finished_at)
   end
+end
 
+local function poll()
+  local ok, err = pcall(poll_once)
+  if not ok then
+    mark_stopped("poll_error", tostring(err))
+    return
+  end
   if not stopped then
     reaper.defer(poll)
   end

@@ -22,6 +22,7 @@ namespace Flint.Bridge
         [DataMember(Name = "host")] public string Host { get; set; }
         [DataMember(Name = "settings")] public HostSettings Settings { get; set; }
         [DataMember(Name = "runtime_version")] public string RuntimeVersion { get; set; }
+        [DataMember(Name = "initial_session_state", EmitDefaultValue = false)] public string InitialSessionState { get; set; }
     }
 
     [DataContract]

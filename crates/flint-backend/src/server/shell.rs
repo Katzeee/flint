@@ -4,7 +4,10 @@ use crate::server::executions::{ExecutionSink, PeerExecEvent};
 use anyhow::Result;
 use flint_contracts::{
     instance::id_for_process,
-    protocol::{App, ExecutionOutputUpdate, ExecutionStatus, Failure, FailureCode, HostExecuteResponse, Registration},
+    protocol::{
+        App, ExecutionOutputUpdate, ExecutionStatus, Failure, FailureCode, HostExecuteResponse, Registration,
+        SessionState,
+    },
     remote::LOCAL_NODE_ID,
 };
 use flint_hosts::{
@@ -93,6 +96,8 @@ impl LocalShell {
                 runtime_version: runtime.version.clone(),
                 bridge_version: env!("CARGO_PKG_VERSION").to_string(),
                 execution_ready: true,
+                session_state: SessionState::Ready as i32,
+                session_reason: None,
             }),
             candidate: None,
             node_id: LOCAL_NODE_ID.to_string(),

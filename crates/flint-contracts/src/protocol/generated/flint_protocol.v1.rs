@@ -43,6 +43,45 @@ impl ExecutionStatus {
         }
     }
 }
+/// Lifecycle states of a Bridge's execution session.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SessionState {
+    Starting = 0,
+    Ready = 1,
+    Busy = 2,
+    Lost = 3,
+    Closed = 4,
+}
+impl SessionState {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Starting => "SESSION_STATE_STARTING",
+            Self::Ready => "SESSION_STATE_READY",
+            Self::Busy => "SESSION_STATE_BUSY",
+            Self::Lost => "SESSION_STATE_LOST",
+            Self::Closed => "SESSION_STATE_CLOSED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SESSION_STATE_STARTING" => Some(Self::Starting),
+            "SESSION_STATE_READY" => Some(Self::Ready),
+            "SESSION_STATE_BUSY" => Some(Self::Busy),
+            "SESSION_STATE_LOST" => Some(Self::Lost),
+            "SESSION_STATE_CLOSED" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+}
 /// Lifecycle states of a peer-to-peer remote assistance session.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -144,9 +183,18 @@ pub struct Registration {
     pub runtime_version: ::prost::alloc::string::String,
     #[prost(string, tag = "3")]
     pub bridge_version: ::prost::alloc::string::String,
-    /// The execution channel is connected; this does not mean the instance is idle.
+    /// True when the execution channel is connected and the execution session is Ready or Busy
+    /// (usable for execution; this does not mean the instance is idle). Starting, Lost, and Closed are false.
     #[prost(bool, tag = "4")]
     pub execution_ready: bool,
+    #[prost(enumeration = "SessionState", tag = "5")]
+    #[cfg_attr(feature = "typescript", specta(type = SessionState))]
+    #[serde(with = "serde_with::As::<serde_with::TryFromInto<SessionState>>")]
+    pub session_state: i32,
+    /// Present when session_state is LOST (or CLOSED with a diagnostic reason).
+    #[prost(message, optional, tag = "6")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_reason: ::core::option::Option<Failure>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -290,14 +338,37 @@ pub struct AttachRequest {
     /// Defaults to "local" when omitted.
     #[prost(string, optional, tag = "4")]
     pub node_id: ::core::option::Option<::prost::alloc::string::String>,
+    /// When true, detaches any existing Bridge/session before attaching.
+    #[prost(bool, tag = "5")]
+    pub force: bool,
 }
-/// Sent once the injected Bridge registers.
+/// Sent once the Bridge registers with a usable execution session.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AttachResponse {
     #[prost(message, optional, tag = "1")]
     pub app: ::core::option::Option<App>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct DetachRequest {
+    #[prost(string, tag = "1")]
+    pub instance_id: ::prost::alloc::string::String,
+    /// Defaults to "local" when omitted.
+    #[prost(string, optional, tag = "2")]
+    pub node_id: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct DetachResponse {
+    #[prost(string, tag = "1")]
+    pub instance_id: ::prost::alloc::string::String,
+    /// True when a Bridge or Companion was detached; false when already detached (idempotent).
+    #[prost(bool, tag = "2")]
+    pub detached: bool,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -780,6 +851,13 @@ pub struct RegisterInstance {
     /// The backend user's Bridge token; registration without the exact token is rejected.
     #[prost(string, tag = "7")]
     pub token: ::prost::alloc::string::String,
+    #[prost(enumeration = "SessionState", tag = "8")]
+    #[cfg_attr(feature = "typescript", specta(type = SessionState))]
+    #[serde(with = "serde_with::As::<serde_with::TryFromInto<SessionState>>")]
+    pub session_state: i32,
+    #[prost(message, optional, tag = "9")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_reason: ::core::option::Option<Failure>,
 }
 /// Joins the session established on the registration/heartbeat connection.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -805,6 +883,31 @@ pub struct SessionRegistered {
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct Ack {}
+/// Sent by the Bridge on every execution session state transition.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SessionStateUpdate {
+    #[prost(enumeration = "SessionState", tag = "1")]
+    #[cfg_attr(feature = "typescript", specta(type = SessionState))]
+    #[serde(with = "serde_with::As::<serde_with::TryFromInto<SessionState>>")]
+    pub state: i32,
+    #[prost(message, optional, tag = "2")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: ::core::option::Option<Failure>,
+    #[prost(string, optional, tag = "3")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_version: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// Instructs a Bridge to abandon any in-flight execution, close its session, stop, and release its process claim.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CloseBridge {
+    #[prost(string, optional, tag = "1")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: ::core::option::Option<::prost::alloc::string::String>,
+}
 /// Output updates and the response echo the request's request_id, which identifies the execution.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -1010,6 +1113,8 @@ pub struct PeerAttachRequest {
     pub host_kind: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(string, optional, tag = "3")]
     pub name: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(bool, tag = "4")]
+    pub force: bool,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -1017,6 +1122,22 @@ pub struct PeerAttachRequest {
 pub struct PeerAttachResponse {
     #[prost(message, optional, tag = "1")]
     pub app: ::core::option::Option<App>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerDetachRequest {
+    #[prost(string, tag = "1")]
+    pub instance_id: ::prost::alloc::string::String,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PeerDetachResponse {
+    #[prost(string, tag = "1")]
+    pub instance_id: ::prost::alloc::string::String,
+    #[prost(bool, tag = "2")]
+    pub detached: bool,
 }
 /// Initiator -> helper execution request; the helper streams 0..N ExecutionOutputUpdate
 /// followed by 1 PeerExecuteResponse echoing Envelope.request_id.
@@ -1059,7 +1180,7 @@ pub struct Envelope {
     pub request_id: ::prost::alloc::string::String,
     #[prost(
         oneof = "envelope::Payload",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 100, 101"
     )]
     pub payload: ::core::option::Option<envelope::Payload>,
 }
@@ -1217,5 +1338,19 @@ pub mod envelope {
         PeerExecuteRequest(super::PeerExecuteRequest),
         #[prost(message, tag = "75")]
         PeerExecuteResponse(super::PeerExecuteResponse),
+        #[prost(message, tag = "76")]
+        SessionStateUpdate(super::SessionStateUpdate),
+        #[prost(message, tag = "77")]
+        CloseBridge(super::CloseBridge),
+        #[prost(message, tag = "78")]
+        DetachRequest(super::DetachRequest),
+        #[prost(message, tag = "79")]
+        DetachResponse(super::DetachResponse),
+        /// Planned future payload numbers 80..99: PeerOpenStreamRequest / PeerOpenStreamResponse
+        /// for on-demand binary data streams (e.g. A <-> B file transfer).
+        #[prost(message, tag = "100")]
+        PeerDetachRequest(super::PeerDetachRequest),
+        #[prost(message, tag = "101")]
+        PeerDetachResponse(super::PeerDetachResponse),
     }
 }

@@ -39,10 +39,10 @@ internal static class Program
             return Task.CompletedTask;
         }
     }
-    private static ExecutionCapabilities CreateExecution()
+    private static ExecutionSession CreateSession()
     {
         factoryThread = Thread.CurrentThread.ManagedThreadId;
-        return new ExecutionCapabilities(new Executor(), new Scheduler());
+        return new ExecutionSession(new Executor(), new Scheduler());
     }
 
     private static void RunDispatched(Action callback)
@@ -76,7 +76,7 @@ internal static class Program
                     return new JsonObject { ["created"] = true };
                 case "claim":
                     using (var core = new NativeCore(library, command["config"].ToJsonString(),
-                        new ExecutionCapabilities(new Executor(), new CallbackQueue()))) { }
+                        new ExecutionSession(new Executor(), new CallbackQueue()))) { }
                     return new JsonObject { ["created"] = true };
                 case "apply":
                     manager.Configure(Settings(command["settings"]));
@@ -146,7 +146,7 @@ internal static class Program
         Console.InputEncoding = utf8;
         Console.OutputEncoding = utf8;
         library = args[0];
-        using (manager = new BridgeManager("standalone_csharp", () => Environment.Version.ToString(), CreateExecution, Dispatch))
+        using (manager = new BridgeManager("standalone_csharp", () => Environment.Version.ToString(), CreateSession, Dispatch))
         {
             try
             {

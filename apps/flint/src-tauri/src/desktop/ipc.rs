@@ -1,8 +1,9 @@
 //! Desktop IPC commands and the registry used by both Tauri and binding generation.
 use crate::application::{
-    App, Application, ApplicationInfo, BackendStopped, CreateRemoteInviteResponse, ExecuteRequest, ExecuteResponse,
-    Execution, ExecutionView, Failure, GetAppInfoResponse, InspectRemoteInviteResponse, ListPeersResponse, NodeInfo,
-    PeerSessionInfo, PingResponse, RemoteActivityEntry, Snapshot, Workflow, WorkflowSummary,
+    App, Application, ApplicationInfo, BackendStopped, CreateRemoteInviteResponse, DetachResponse, ExecuteRequest,
+    ExecuteResponse, Execution, ExecutionView, Failure, GetAppInfoResponse, InspectRemoteInviteResponse,
+    ListPeersResponse, NodeInfo, PeerSessionInfo, PingResponse, RemoteActivityEntry, Snapshot, Workflow,
+    WorkflowSummary,
 };
 use tauri_plugin_decoration::WebviewWindowExt;
 
@@ -59,7 +60,17 @@ async fn snapshot(state: tauri::State<'_, Application>) -> Result<Snapshot, Fail
 #[tauri::command]
 #[specta::specta]
 async fn attach(state: tauri::State<'_, Application>, pid: u32, node_id: Option<String>) -> Result<App, Failure> {
-    state.attach(pid, None, None, node_id).await
+    state.attach(pid, None, None, node_id, false).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn detach(
+    state: tauri::State<'_, Application>,
+    instance_id: String,
+    node_id: Option<String>,
+) -> Result<DetachResponse, Failure> {
+    state.detach(instance_id, node_id).await
 }
 
 #[tauri::command]
@@ -213,6 +224,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             activate_title_bar,
             snapshot,
             attach,
+            detach,
             workflows,
             workflow,
             execution,

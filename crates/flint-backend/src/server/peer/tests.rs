@@ -469,6 +469,8 @@ async fn dual_route_instance_requires_explicit_node_and_never_falls_back_after_r
             runtime_version: "3.11".into(),
             bridge_version: "0.1.0".into(),
             token: String::new(),
+            session_state: SessionState::Ready as i32,
+            session_reason: None,
         });
         let (tx, _rx) = mpsc::channel(4);
         state.sessions.get_mut(&sid).unwrap().sender = Some(tx);
@@ -592,6 +594,8 @@ async fn filtered_list_apps_preserves_existing_peer_routes_and_dual_route_disamb
             runtime_version: "3.11".into(),
             bridge_version: "0.1.0".into(),
             token: String::new(),
+            session_state: SessionState::Ready as i32,
+            session_reason: None,
         });
         state.sessions.get_mut(&sid).unwrap().sender = Some(tx);
     }

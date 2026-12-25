@@ -101,6 +101,15 @@ impl ExecutionCoordinator {
             .retain(|_, step| !ptr::eq(Arc::as_ptr(&step.execution_coordinator), self));
     }
 
+    pub(crate) fn apply_transition(&self, effect: crate::state::TransitionEffect) {
+        if effect.invalidate_steps {
+            self.forget_steps();
+        }
+        if let Some(result_id) = effect.discard_result_id {
+            self.call(|execution_binding| unsafe { (execution_binding.discard)(execution_binding.context, result_id) });
+        }
+    }
+
     fn schedule(&self, execution_id: u64) {
         if let Some(schedule) = self.schedule.lock().unwrap().as_ref() {
             let _ = schedule.send(execution_id);

@@ -1,4 +1,4 @@
-"""Manage a host's Bridge using the execution and scheduling it supplies."""
+"""Manage a host's Bridge and its ExecutionSession lifecycle."""
 
 import _thread
 from dataclasses import dataclass
@@ -6,7 +6,7 @@ import sys
 import time
 from typing import Callable, Optional
 
-from ..execution.capabilities import ExecutionCapabilities
+from ..execution.session import ExecutionSession
 
 _SERVICE = "_flint_bridge_service"
 _LOCK = "_flint_bridge_lifecycle_lock"
@@ -86,10 +86,10 @@ class _PendingAttempt:
 
 @dataclass(frozen=True)
 class BridgeManager:
-    """Manage a fixed host's Bridge; construction does not start a connection."""
+    """Manage a fixed host's Bridge and ExecutionSession; construction does not start a connection."""
 
     host: str
-    create_execution: Callable[[], ExecutionCapabilities]
+    create_session: Callable[[], ExecutionSession]
     dispatch_initialization: Callable[[Callable[[], None]], None]
     register_shutdown: Optional[Callable[[Callable[[], None]], Callable[[], None]]] = None
 
@@ -103,18 +103,18 @@ class BridgeManager:
         create_executor: Optional[Callable[[], object]] = None,
         runtime_version: Optional[str] = None,
     ):
-        """Build a BridgeManager backed by CodeExecutor, defaulting to WorkerThread and inline dispatch."""
+        """Build a BridgeManager backed by a default ExecutionSession."""
         dispatcher = (lambda callback: callback()) if dispatch_initialization is None else dispatch_initialization
 
-        def create_execution():
+        def create_session():
             from ..execution.executor import CodeExecutor
             from ..execution.scheduling import WorkerThread
 
             executor = CodeExecutor() if create_executor is None else create_executor()
             scheduler = WorkerThread() if create_scheduler is None else create_scheduler()
-            return ExecutionCapabilities(executor, scheduler, runtime_version=runtime_version)
+            return ExecutionSession(executor, scheduler, runtime_version=runtime_version)
 
-        return cls(host, create_execution, dispatcher, register_shutdown)
+        return cls(host, create_session, dispatcher, register_shutdown)
 
     def connect(
         self,
@@ -124,7 +124,7 @@ class BridgeManager:
         token="",
         target=None,
     ):
-        """Reuse a matching Bridge or bind this host's execution capabilities.
+        """Reuse a matching Bridge or create one with a fresh ExecutionSession.
 
         None selects this machine's Bridge port; an empty token presents this
         machine's Bridge token.
@@ -136,9 +136,9 @@ class BridgeManager:
                 if (current.host, current.address, current.port, current.token) != (self.host, address, port, token):
                     raise RuntimeError("Disconnect the existing bridge before changing its endpoint, token, or host")
                 return current
-            capabilities = self.create_execution()
+            session = self.create_session()
             bridge = _bridge_class()(
-                capabilities,
+                session,
                 self.host,
                 address,
                 port,
@@ -148,6 +148,8 @@ class BridgeManager:
                 on_shutdown=self._disconnect_instance,
                 target=target,
             )
+            if target is None and hasattr(bridge, "on_stop"):
+                bridge.on_stop(lambda: self._detach_instance(bridge))
             setattr(sys, _SERVICE, bridge)
             return bridge
 
@@ -158,7 +160,7 @@ class BridgeManager:
         name=None,
         token="",
     ):
-        """Apply settings without replacing the existing execution adapter."""
+        """Apply settings without replacing the existing Bridge."""
         with _lifecycle_lock():
             current = getattr(sys, _SERVICE, None)
             if current is None:
@@ -167,6 +169,33 @@ class BridgeManager:
                 raise RuntimeError("Disconnect the existing host Bridge before changing host type")
             current.apply_settings(address, port, current.name if name is None else name, token)
             return current
+
+    def start_session(self):
+        """Ensure the current Bridge has an active session, restarting if lost or closed."""
+        with _lifecycle_lock():
+            bridge = self.current()
+            if bridge is None:
+                raise RuntimeError("No Bridge has been started for this host")
+            bridge.check_running()
+            state = bridge.status.get("session", {}).get("state")
+            if state in ("lost", "closed"):
+                return self.restart_session()
+            return bridge
+
+    def restart_session(self):
+        """Replace the current Bridge's ExecutionSession with a fresh one."""
+        with _lifecycle_lock():
+            bridge = self.current()
+            if bridge is None:
+                raise RuntimeError("No Bridge has been started for this host")
+            bridge.check_running()
+            new_session = self.create_session()
+            try:
+                bridge.replace_session(new_session)
+            except BaseException:
+                new_session.close()
+                raise
+            return bridge
 
     def attach(
         self,
@@ -247,11 +276,27 @@ class BridgeManager:
                 return True
             return self._disconnect_instance(bridge)
 
+    def detach(self, reason="detached"):
+        """Abandon any in-flight execution, close the session, and release the Bridge."""
+        with _lifecycle_lock():
+            bridge = self.current()
+            if bridge is None:
+                return True
+            return self._detach_instance(bridge, reason=reason)
+
     def _disconnect_instance(self, bridge):
         with _lifecycle_lock():
             if getattr(sys, _SERVICE, None) is not bridge:
                 return True
             if not bridge.stop():
                 return False
+            delattr(sys, _SERVICE)
+            return True
+
+    def _detach_instance(self, bridge, reason="detached"):
+        with _lifecycle_lock():
+            if getattr(sys, _SERVICE, None) is not bridge:
+                return True
+            bridge.detach(reason=reason)
             delattr(sys, _SERVICE)
             return True

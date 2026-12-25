@@ -29,6 +29,7 @@ import {
   type AppInfo,
   type Snapshot,
 } from "./backend.js";
+import { connectionOf, sessionLostReasonOf, type Connection } from "./connection-status.js";
 import { ExecutionOutput, ExecutionStatusBadge } from "./execution.js";
 import { appPath, executionPath, navigate, workflowPath, type Route } from "./navigation.js";
 import { messageOf, useResource } from "./resource.js";
@@ -41,18 +42,12 @@ function hostDisplayName(app: App): string {
 // eslint-disable-next-line cairn/no-raw-visual-values -- Preview tile minimum width is a Flint layout choice.
 const cardColumns = "repeat(auto-fill, minmax(min(100%, 220px), 1fr))";
 
-type Connection = "ready" | "connecting" | "not_connected";
-
-function connectionOf({ registration }: App): Connection {
-  if (!registration) return "not_connected";
-  return registration.execution_ready ? "ready" : "connecting";
-}
-
-const connectionTone = {
+const connectionTone: Readonly<Record<Connection, "success" | "warning" | "danger" | "neutral">> = {
   ready: "success",
   connecting: "warning",
+  session_lost: "danger",
   not_connected: "neutral",
-} as const;
+};
 const remotePreviewReason = "Running on another machine";
 
 function remoteNodeIdOf(app: App | undefined): string | null {
@@ -97,9 +92,10 @@ function ApplicationCard({
   const hostName = hostDisplayName(app);
   const title = preview.data?.window?.title || app.registration?.name || hostName;
   const connection = connectionOf(app);
+  const lostReason = sessionLostReasonOf(app);
   const isShell = app.host === "shell";
   const remoteNodeName = !app.local && app.node_id ? app.node_name || app.node_id : null;
-  const attachable = !app.registration && Boolean(app.candidate?.attachable);
+  const attachable = (!app.registration || connection === "session_lost") && Boolean(app.candidate?.attachable);
   const nodeId = remoteNodeIdOf(app);
   const attach = async () => {
     onAttachError("");
@@ -143,9 +139,19 @@ function ApplicationCard({
         <Flex align="center" justify="between" gap="2" minWidth="0">
           <Status
             tone={connectionTone[connection]}
-            title={{ ready: "Ready", connecting: "Connecting", not_connected: "Not connected" }[connection]}
+            title={
+              connection === "session_lost"
+                ? lostReason
+                  ? `Session lost: ${lostReason}`
+                  : "Session lost"
+                : { ready: "Ready", connecting: "Connecting", not_connected: "Not connected" }[connection]
+            }
           >
-            {connection === "connecting" ? `Connecting · ${hostName}` : `${hostName} · PID ${app.pid}`}
+            {connection === "connecting"
+              ? `Connecting · ${hostName}`
+              : connection === "session_lost"
+                ? `Session lost · ${hostName}`
+                : `${hostName} · PID ${app.pid}`}
           </Status>
           {remoteNodeName ? (
             <Flex minWidth="0" maxWidth="45%">
@@ -155,7 +161,7 @@ function ApplicationCard({
             </Flex>
           ) : attachable ? (
             <Button size="sm" variant="secondary" loading={attaching} onClick={() => void attach()}>
-              Attach
+              {connection === "session_lost" ? "Reconnect" : "Attach"}
             </Button>
           ) : null}
         </Flex>
@@ -316,8 +322,9 @@ function ApplicationDetail({
   const [attaching, setAttaching] = useState(false);
   const registration = app?.registration;
   const connection = app ? connectionOf(app) : "not_connected";
+  const lostReason = app ? sessionLostReasonOf(app) : null;
   const connected = Boolean(registration);
-  const attachable = !registration && Boolean(app?.candidate?.attachable);
+  const attachable = (!registration || connection === "session_lost") && Boolean(app?.candidate?.attachable);
   const nodeId = remoteNodeIdOf(app);
   const focus = async () => {
     if (app === undefined) return;
@@ -415,13 +422,15 @@ function ApplicationDetail({
                 <Grid columns="2" gapX="6" gapY="4">
                   <Fact label="Bridge">
                     <Status tone={connectionTone[connection]}>
-                      {
-                        {
-                          ready: "Ready to execute",
-                          connecting: "Connecting",
-                          not_connected: "Not connected",
-                        }[connection]
-                      }
+                      {connection === "session_lost"
+                        ? lostReason
+                          ? `Session lost — ${lostReason}`
+                          : "Session lost"
+                        : {
+                            ready: "Ready to execute",
+                            connecting: "Connecting",
+                            not_connected: "Not connected",
+                          }[connection]}
                     </Status>
                   </Fact>
                   <Fact label="Application">{application}</Fact>
@@ -432,11 +441,11 @@ function ApplicationDetail({
                     </>
                   ) : null}
                 </Grid>
-                {connected ? null : attachable ? (
+                {connected && connection !== "session_lost" ? null : attachable ? (
                   <Flex align="start">
                     <Button onClick={() => void attach()} disabled={attaching}>
                       {attaching ? <Spinner size="sm" /> : <Icon glyph={Zap} size="sm" />}
-                      {attaching ? "Attaching…" : "Attach Bridge"}
+                      {attaching ? "Attaching…" : connection === "session_lost" ? "Reconnect session" : "Attach Bridge"}
                     </Button>
                   </Flex>
                 ) : (
