@@ -1,5 +1,35 @@
-import { Callout, Flex, Spinner, Text } from "@cairn/ui";
+import { Badge, Callout, Code, Flex, List, Spinner, Text } from "@cairn/ui";
 import { useEffect, useState, type ReactNode } from "react";
+import type { NetworkAddress, NetworkAddressKind } from "./backend.js";
+
+export const addressKindLabel: Readonly<Record<NetworkAddressKind, string>> = {
+  lan: "LAN",
+  tailscale: "Tailscale",
+  virtual: "Virtual",
+  loopback: "Loopback",
+  unknown: "Other",
+};
+
+export function NetworkAddressItems({ addresses }: Readonly<{ addresses: readonly NetworkAddress[] }>) {
+  if (addresses.length === 0) return <List.Item trailing="None">Network addresses</List.Item>;
+  return (
+    <>
+      {addresses.map((network) => (
+        <List.Item
+          key={`${network.interface}/${network.address}`}
+          trailing={
+            <Flex align="center" gap="2">
+              <Badge size="sm">{addressKindLabel[network.kind]}</Badge>
+              <Code>{network.address}</Code>
+            </Flex>
+          }
+        >
+          {network.interface || "Network address"}
+        </List.Item>
+      ))}
+    </>
+  );
+}
 
 export function ErrorNotice({ error, retry }: Readonly<{ error: string; retry?: () => void }>) {
   if (!error) return null;

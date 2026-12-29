@@ -123,3 +123,31 @@ test("cache eviction removes inactive results without duplicating active request
   cache.release(active);
   cache.release(second);
 });
+
+test("topic invalidation marks unmounted entries stale and notifies active subscribers", async () => {
+  const cache = new ResourceCache();
+  const entry = cache.acquire("workflows", "workflows");
+  await cache.read(entry, async () => "v1");
+  cache.release(entry);
+  assert.ok(entry.updatedAt > 0);
+
+  let peerSignals = 0;
+  let workflowSignals = 0;
+  const stopPeers = cache.subscribe("peers", () => {
+    peerSignals += 1;
+  });
+  const stopWorkflows = cache.subscribe("workflows", () => {
+    workflowSignals += 1;
+  });
+
+  cache.invalidateTopics(["workflows"]);
+  assert.equal(entry.updatedAt, 0);
+  assert.equal(workflowSignals, 1);
+  assert.equal(peerSignals, 0);
+
+  cache.invalidateTopics(["all"]);
+  assert.equal(workflowSignals, 2);
+  assert.equal(peerSignals, 1);
+  stopPeers();
+  stopWorkflows();
+});

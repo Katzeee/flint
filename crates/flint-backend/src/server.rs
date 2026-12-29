@@ -74,7 +74,7 @@ pub(crate) struct StateNotifier {
 }
 
 impl StateNotifier {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (tx, _) = broadcast::channel(64);
         Self {
             revision: AtomicU64::new(1),
@@ -110,7 +110,7 @@ struct Shared {
     shell: LocalShell,
     companions: CompanionSupervisor,
     peers: PeerManager,
-    events: StateNotifier,
+    events: Arc<StateNotifier>,
     shutdown: CancellationToken,
 }
 
@@ -124,9 +124,6 @@ impl BackendHandle {
             bridge_addresses: network::bridge_addresses(self.0.bound_bridge.ip()),
             bridge_port: self.0.bound_bridge.port().into(),
         }
-    }
-    pub(crate) fn notify(&self, topics: &[StateTopic]) {
-        self.0.events.notify(topics);
     }
     pub fn request_stop(&self) -> Result<(), BackendBusy> {
         self.begin_stop()?;
@@ -204,10 +201,12 @@ impl Backend {
         let bridge = bind_bridge(config.bridge_listen).await?;
         let bound_control = control.local_addr().context("cannot read bound control address")?;
         let bound_bridge = bridge.local_addr().context("cannot read bound bridge address")?;
-        let store = Store::open(config.state.workflows()).context("cannot open the workflow store")?;
+        let events = Arc::new(StateNotifier::new());
+        let store = Store::open_with_notifier(config.state.workflows(), events.clone())
+            .context("cannot open the workflow store")?;
         let hosts = Arc::new(flint_hosts::HostRegistry::load(&config.state));
         let shell = LocalShell::new(config.state.root().to_path_buf());
-        let peers = PeerManager::new().context("cannot initialize peer TLS identity")?;
+        let peers = PeerManager::new(bound_bridge, events.clone()).context("cannot initialize peer TLS identity")?;
         runtime
             .publish_endpoints(RuntimeEndpoints {
                 control: bound_control.port(),
@@ -223,12 +222,12 @@ impl Backend {
             timeout: config.timeout,
             state_dir: config.state,
             hosts,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State::new(events.clone())),
             store,
             shell,
             companions: CompanionSupervisor::default(),
             peers,
-            events: StateNotifier::new(),
+            events,
             shutdown: CancellationToken::new(),
         };
         Ok(Self {
@@ -282,7 +281,6 @@ impl Backend {
 fn disconnect(backend: &BackendHandle, session_id: &str) {
     let jobs = backend.0.state.lock().unwrap().remove_session(session_id);
     executions::fail_disconnected(jobs);
-    backend.notify(&[StateTopic::Apps]);
 }
 
 #[cfg(test)]

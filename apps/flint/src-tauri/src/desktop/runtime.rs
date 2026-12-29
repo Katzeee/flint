@@ -1,6 +1,9 @@
 use super::ipc::{self, BackendStateChanged, DesktopOpened, TrayActionError, WatcherNudge};
 use crate::application::{Application, ListPeersResponse, PeerState, StateTopic};
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tauri::{
     AppHandle, Manager, Wry,
     menu::{Menu, MenuItem},
@@ -22,6 +25,7 @@ fn show(app: &AppHandle) {
 struct TrayController {
     pause_remote: MenuItem<Wry>,
     end_remote: MenuItem<Wry>,
+    inbound_state: Arc<Mutex<Option<PeerState>>>,
 }
 
 impl TrayController {
@@ -29,6 +33,7 @@ impl TrayController {
         let active_inbound = peers
             .and_then(|p| p.inbound.as_ref())
             .filter(|session| session.state() != PeerState::Ended);
+        *self.inbound_state.lock().unwrap() = active_inbound.map(crate::application::PeerSessionInfo::state);
 
         let tooltip = if let Some(inbound) = active_inbound {
             let paused = inbound.state() == PeerState::Paused;
@@ -66,21 +71,26 @@ impl TrayController {
             let _ = tray.set_tooltip(Some(tooltip));
         }
     }
+
+    fn is_paused(&self) -> Option<bool> {
+        self.inbound_state
+            .lock()
+            .unwrap()
+            .map(|state| state == PeerState::Paused)
+    }
 }
 
-async fn refresh_tray_and_window(app: &AppHandle, tray: &TrayController) {
-    let state = app.state::<Application>();
-    let peers = state.list_peers().await.ok();
-    tray.sync(app, peers.as_ref());
-    let _ = BackendStateChanged {
-        revision: 0,
-        running: peers.is_some(),
-        topics: vec![StateTopic::Peers],
+fn report_tray_error(app: &AppHandle, action: &str, message: String) {
+    eprintln!("tray {action} failed: {message}");
+    let _ = TrayActionError {
+        action: action.to_string(),
+        message,
     }
     .emit(app);
+    show(app);
 }
 
-fn spawn_backend_watcher(app: AppHandle, tray: TrayController, nudge: std::sync::Arc<tokio::sync::Notify>) {
+fn spawn_backend_watcher(app: AppHandle, tray: TrayController, nudge: Arc<tokio::sync::Notify>) {
     tauri::async_runtime::spawn(async move {
         loop {
             let state = app.state::<Application>();
@@ -104,7 +114,6 @@ fn spawn_backend_watcher(app: AppHandle, tray: TrayController, nudge: std::sync:
                     }
                     .emit(&app);
                 }
-                // Control stream closed (backend stopped or restarted).
                 tray.sync(&app, None);
                 let _ = BackendStateChanged {
                     revision: 0,
@@ -162,6 +171,7 @@ pub(crate) fn run(application: Application) -> anyhow::Result<()> {
             let tray_controller = TrayController {
                 pause_remote,
                 end_remote,
+                inbound_state: Arc::new(Mutex::new(None)),
             };
             let tray_for_events = tray_controller.clone();
             TrayIconBuilder::with_id(TRAY_ID)
@@ -175,27 +185,27 @@ pub(crate) fn run(application: Application) -> anyhow::Result<()> {
                         let tray = tray_for_events.clone();
                         tauri::async_runtime::spawn(async move {
                             let state = handle.state::<Application>();
-                            let currently_paused = state
-                                .list_peers()
-                                .await
-                                .ok()
-                                .and_then(|p| p.inbound)
-                                .is_some_and(|s| s.state() == PeerState::Paused);
+                            let currently_paused = match tray.is_paused() {
+                                Some(paused) => paused,
+                                None => match state.list_peers().await {
+                                    Ok(peers) => peers.inbound.is_some_and(|s| s.state() == PeerState::Paused),
+                                    Err(err) => {
+                                        report_tray_error(&handle, "Toggle remote assistance", err.message);
+                                        tray.sync(&handle, None);
+                                        return;
+                                    }
+                                },
+                            };
                             let action = if currently_paused {
                                 "Resume remote assistance"
                             } else {
                                 "Pause remote assistance"
                             };
                             if let Err(err) = state.set_inbound_assist_paused(!currently_paused).await {
-                                eprintln!("tray {action} failed: {err}");
-                                let _ = TrayActionError {
-                                    action: action.to_string(),
-                                    message: err.message,
-                                }
-                                .emit(&handle);
-                                show(&handle);
+                                report_tray_error(&handle, action, err.message);
+                                let peers = state.list_peers().await.ok();
+                                tray.sync(&handle, peers.as_ref());
                             }
-                            refresh_tray_and_window(&handle, &tray).await;
                         });
                     }
                     "end-remote" => {
@@ -204,15 +214,10 @@ pub(crate) fn run(application: Application) -> anyhow::Result<()> {
                         tauri::async_runtime::spawn(async move {
                             let state = handle.state::<Application>();
                             if let Err(err) = state.leave_inbound_assist().await {
-                                eprintln!("tray End remote assistance failed: {err}");
-                                let _ = TrayActionError {
-                                    action: "End remote assistance".to_string(),
-                                    message: err.message,
-                                }
-                                .emit(&handle);
-                                show(&handle);
+                                report_tray_error(&handle, "End remote assistance", err.message);
+                                let peers = state.list_peers().await.ok();
+                                tray.sync(&handle, peers.as_ref());
                             }
-                            refresh_tray_and_window(&handle, &tray).await;
                         });
                     }
                     "quit" => app.exit(0),

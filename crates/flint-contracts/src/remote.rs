@@ -95,6 +95,14 @@ pub enum PeerAddressError {
     PolicyBlocked { ip: IpAddr },
 }
 
+pub fn is_ula_ipv6(v6: std::net::Ipv6Addr) -> bool {
+    (v6.segments()[0] & 0xfe00) == 0xfc00
+}
+
+pub fn is_link_local_ipv6(v6: std::net::Ipv6Addr) -> bool {
+    (v6.segments()[0] & 0xffc0) == 0xfe80
+}
+
 pub fn is_tailscale_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -110,17 +118,28 @@ pub fn is_tailscale_ip(ip: IpAddr) -> bool {
     }
 }
 
+pub fn classify_ip(ip: IpAddr) -> crate::protocol::NetworkAddressKind {
+    use crate::protocol::NetworkAddressKind;
+    if ip.is_loopback() {
+        NetworkAddressKind::Loopback
+    } else if is_tailscale_ip(ip) {
+        NetworkAddressKind::Tailscale
+    } else {
+        match ip {
+            IpAddr::V4(v4) if v4.is_private() => NetworkAddressKind::Lan,
+            IpAddr::V6(v6) if is_ula_ipv6(v6) => NetworkAddressKind::Lan,
+            _ => NetworkAddressKind::Unknown,
+        }
+    }
+}
+
 pub fn is_allowed_peer_ip(ip: IpAddr) -> bool {
     if cfg!(any(feature = "test-runtime", test)) && ip.is_loopback() {
         return true;
     }
     match ip {
         IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || is_tailscale_ip(ip),
-        IpAddr::V6(v6) => {
-            let seg0 = v6.segments()[0];
-            // Unique local (fc00::/7, including Tailscale IPv6) or link-local (fe80::/10)
-            (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
-        }
+        IpAddr::V6(v6) => is_ula_ipv6(v6) || is_link_local_ipv6(v6),
     }
 }
 

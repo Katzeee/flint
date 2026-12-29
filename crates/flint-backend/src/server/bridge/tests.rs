@@ -66,17 +66,19 @@ fn execute(
 async fn stable_instances_share_pids_and_replacement_isolates_old_sessions_and_jobs() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let directory = tempfile::tempdir().unwrap();
+        let events = Arc::new(StateNotifier::new());
+        let bound_bridge: SocketAddr = (Ipv4Addr::LOCALHOST, 0).into();
         let backend = BackendHandle(Arc::new(Shared {
-            bound_bridge: (Ipv4Addr::LOCALHOST, 0).into(),
+            bound_bridge,
             timeout: Duration::from_secs(5),
             state_dir: StateDir::new(directory.path().into()),
             hosts: Arc::new(flint_hosts::HostRegistry::builtin()),
-            state: Mutex::new(State::default()),
-            store: Store::open(directory.path().into()).unwrap(),
+            state: Mutex::new(State::new(events.clone())),
+            store: Store::open_with_notifier(directory.path().into(), events.clone()).unwrap(),
             shell: LocalShell::new(directory.path().into()),
             companions: CompanionSupervisor::default(),
-            peers: PeerManager::new().unwrap(),
-            events: StateNotifier::new(),
+            peers: PeerManager::new(bound_bridge, events.clone()).unwrap(),
+            events,
             shutdown: CancellationToken::new(),
         }));
         let workflow = backend.0.store.create("reload".into(), String::new()).unwrap();
@@ -138,17 +140,19 @@ fn only_the_exact_nonempty_token_matches() {
 async fn session_state_controls_execution_ready_and_early_rejection() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let directory = tempfile::tempdir().unwrap();
+        let events = Arc::new(StateNotifier::new());
+        let bound_bridge: SocketAddr = (Ipv4Addr::LOCALHOST, 0).into();
         let backend = BackendHandle(Arc::new(Shared {
-            bound_bridge: (Ipv4Addr::LOCALHOST, 0).into(),
+            bound_bridge,
             timeout: Duration::from_secs(5),
             state_dir: StateDir::new(directory.path().into()),
             hosts: Arc::new(flint_hosts::HostRegistry::builtin()),
-            state: Mutex::new(State::default()),
-            store: Store::open(directory.path().into()).unwrap(),
+            state: Mutex::new(State::new(events.clone())),
+            store: Store::open_with_notifier(directory.path().into(), events.clone()).unwrap(),
             shell: LocalShell::new(directory.path().into()),
             companions: CompanionSupervisor::default(),
-            peers: PeerManager::new().unwrap(),
-            events: StateNotifier::new(),
+            peers: PeerManager::new(bound_bridge, events.clone()).unwrap(),
+            events,
             shutdown: CancellationToken::new(),
         }));
         let workflow = backend.0.store.create("sessions".into(), String::new()).unwrap();

@@ -383,9 +383,6 @@ pub(super) async fn detach_local(backend: &BackendHandle, instance_id: String) -
     let instance_lock = backend.0.companions.lock_for(&instance_id);
     let _guard = instance_lock.lock().await;
     let detached = detach_unlocked(backend, &instance_id).await;
-    if detached {
-        backend.notify(&[StateTopic::Apps]);
-    }
     Ok(DetachResponse { instance_id, detached })
 }
 
@@ -554,7 +551,6 @@ pub(super) async fn attach_local(
     };
 
     let app = confirm_attach(backend, pending, &target, &expected_name, deadline).await?;
-    backend.notify(&[StateTopic::Apps]);
     finish_attached_app(backend, app, candidate, target.instance_id, registry).await
 }
 

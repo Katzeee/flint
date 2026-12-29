@@ -1,14 +1,15 @@
+use crate::server::StateNotifier;
 use anyhow::Context;
 use chrono::Utc;
 use flint_contracts::protocol::{
-    DEFAULT_WORKFLOW_ID, DEFAULT_WORKFLOW_NAME, Execution, ExecutionStatus, Failure, FailureCode, Workflow,
+    DEFAULT_WORKFLOW_ID, DEFAULT_WORKFLOW_NAME, Execution, ExecutionStatus, Failure, FailureCode, StateTopic, Workflow,
     WorkflowSummary,
 };
 use std::{
     fs, io,
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use uuid::Uuid;
 
@@ -75,15 +76,25 @@ fn is_record(path: &Path) -> bool {
 pub struct Store {
     root: PathBuf,
     gate: Mutex<()>,
+    events: Option<Arc<StateNotifier>>,
 }
 impl Store {
     /// Marks executions interrupted by the previous backend. Unreadable records stay
     /// untouched and fail only the operations that need them.
     pub fn open(root: PathBuf) -> Result<Self> {
+        Self::open_internal(root, None)
+    }
+
+    pub(crate) fn open_with_notifier(root: PathBuf, events: Arc<StateNotifier>) -> Result<Self> {
+        Self::open_internal(root, Some(events))
+    }
+
+    fn open_internal(root: PathBuf, events: Option<Arc<StateNotifier>>) -> Result<Self> {
         fs::create_dir_all(&root).with_context(|| format!("cannot create workflow directory {}", root.display()))?;
         let store = Self {
             root,
             gate: Mutex::new(()),
+            events,
         };
         for path in store.records()? {
             let mut workflow = match decode(&path, fs::read(&path)) {
@@ -132,7 +143,11 @@ impl Store {
             file.persist(path)?;
             Ok(())
         };
-        Ok(write().with_context(|| format!("cannot write workflow {}", path.display()))?)
+        write().with_context(|| format!("cannot write workflow {}", path.display()))?;
+        if let Some(events) = &self.events {
+            events.notify(&[StateTopic::Workflows]);
+        }
+        Ok(())
     }
     pub fn load(&self, id: &str) -> Result<Workflow> {
         let path = self.path(id)?;

@@ -826,7 +826,7 @@ pub struct PeerSessionInfo {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct PendingInboundInviteInfo {
+pub struct PendingInboundInvite {
     #[prost(string, tag = "1")]
     pub peer_id: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
@@ -901,7 +901,7 @@ pub struct ListPeersResponse {
     #[prost(message, repeated, tag = "3")]
     pub recent_ended: ::prost::alloc::vec::Vec<PeerSessionInfo>,
     #[prost(message, optional, tag = "4")]
-    pub pending_inbound: ::core::option::Option<PendingInboundInviteInfo>,
+    pub pending_inbound: ::core::option::Option<PendingInboundInvite>,
     #[prost(message, repeated, tag = "5")]
     pub diagnostics: ::prost::alloc::vec::Vec<RemoteDiagnosticEvent>,
     #[prost(message, optional, tag = "6")]
@@ -932,22 +932,8 @@ pub struct InspectRemoteInviteRequest {
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct InspectRemoteInviteResponse {
-    #[prost(string, tag = "1")]
-    pub peer_id: ::prost::alloc::string::String,
-    #[prost(string, tag = "2")]
-    pub initiator_name: ::prost::alloc::string::String,
-    #[prost(string, tag = "3")]
-    pub initiator_flint_version: ::prost::alloc::string::String,
-    #[prost(string, tag = "4")]
-    pub expires_at: ::prost::alloc::string::String,
-    #[prost(string, repeated, tag = "5")]
-    pub capabilities: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    #[prost(string, tag = "6")]
-    pub selected_address: ::prost::alloc::string::String,
-    #[prost(string, tag = "7")]
-    pub fingerprint: ::prost::alloc::string::String,
-    #[prost(message, repeated, tag = "8")]
-    pub attempts: ::prost::alloc::vec::Vec<AddressAttempt>,
+    #[prost(message, optional, tag = "1")]
+    pub pending: ::core::option::Option<PendingInboundInvite>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -978,13 +964,21 @@ pub struct StateChangedEvent {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct JoinRemoteSessionRequest {
     #[prost(string, tag = "1")]
-    pub invite: ::prost::alloc::string::String,
-    #[prost(string, tag = "2")]
     pub node_name: ::prost::alloc::string::String,
-    #[prost(string, optional, tag = "3")]
-    pub expected_peer_id: ::core::option::Option<::prost::alloc::string::String>,
-    #[prost(string, repeated, tag = "4")]
-    pub accepted_capabilities: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(oneof = "join_remote_session_request::Target", tags = "2, 3")]
+    pub target: ::core::option::Option<join_remote_session_request::Target>,
+}
+/// Nested message and enum types in `JoinRemoteSessionRequest`.
+pub mod join_remote_session_request {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[cfg_attr(feature = "typescript", derive(specta::Type))]
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Target {
+        #[prost(string, tag = "2")]
+        Invite(::prost::alloc::string::String),
+        #[prost(string, tag = "3")]
+        PendingPeerId(::prost::alloc::string::String),
+    }
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]

@@ -2,7 +2,7 @@
 use super::{Failure, SessionState};
 use std::{error::Error, fmt};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr, strum::EnumString)]
 #[strum(serialize_all = "snake_case")]
 pub enum FailureCode {
     InternalError,
@@ -51,6 +51,20 @@ pub enum FailureCode {
 impl FailureCode {
     pub fn as_str(self) -> &'static str {
         self.into()
+    }
+
+    /// Lower rank means higher diagnostic signal when summarizing multi-address dial failures.
+    pub fn dial_signal_rank(self) -> u8 {
+        match self {
+            Self::InviteInvalid | Self::InviteExpired | Self::IncompatiblePeer => 0,
+            Self::TlsIdentityMismatch => 1,
+            Self::TlsHandshakeFailed => 2,
+            Self::ConnectionRefused => 3,
+            Self::ConnectionTimeout => 4,
+            Self::AddressPolicyBlocked => 5,
+            Self::ConnectionFailed => 6,
+            _ => 7,
+        }
     }
 
     pub const fn description(self) -> &'static str {
@@ -126,6 +140,10 @@ impl Failure {
 
     pub fn is(&self, code: FailureCode) -> bool {
         self.code == code.as_str()
+    }
+
+    pub fn known_code(&self) -> Option<FailureCode> {
+        self.code.parse().ok()
     }
 }
 

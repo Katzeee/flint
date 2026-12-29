@@ -1,19 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { StateTopic } from "./backend.js";
 import { ResourceCache } from "./resource-cache.js";
 
 const resources = new ResourceCache();
+
+export function invalidateResources(topics: readonly StateTopic[]) {
+  resources.invalidateTopics(topics);
+}
 
 export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export type ResourceOptions = Readonly<{
+  interval?: number;
+  topic?: StateTopic;
+  refreshVersion?: number;
+}>;
+
 // Each selection owns its response. An old request cannot overwrite a newly selected object's data.
 export function useResource<T>(
   key: string | null,
   read: (signal: AbortSignal) => Promise<T>,
-  interval = 0,
-  refreshVersion = 0,
+  options: ResourceOptions = {},
 ) {
+  const interval = options.interval ?? 0;
+  const topic = options.topic;
+  const refreshVersion = options.refreshVersion ?? 0;
   const cached = key === null ? undefined : resources.peek<T>(key);
   const freshness = interval || 30000;
   const previous = useRef({ key, refreshVersion, revision: 0 });
@@ -22,6 +35,13 @@ export function useResource<T>(
     reader.current = read;
   });
   const [revision, setRevision] = useState(0);
+  const reload = useCallback(() => setRevision((value) => value + 1), []);
+
+  useEffect(() => {
+    if (key === null || topic === undefined) return;
+    return resources.subscribe(topic, reload);
+  }, [key, topic, reload]);
+
   const [result, setResult] = useState<{
     key: string | null;
     data: T | null;
@@ -39,7 +59,7 @@ export function useResource<T>(
       previous.current.key === key &&
       (previous.current.revision !== revision || previous.current.refreshVersion !== refreshVersion);
     previous.current = { key, refreshVersion, revision };
-    const entry = resources.acquire<T>(key);
+    const entry = resources.acquire<T>(key, topic);
     let active = true;
     let timer: number | undefined;
     const remaining = freshness - (Date.now() - entry.updatedAt);
@@ -80,8 +100,8 @@ export function useResource<T>(
       window.clearTimeout(timer);
       resources.release(entry);
     };
-  }, [key, interval, revision, refreshVersion, freshness]);
-  const reload = useCallback(() => setRevision((value) => value + 1), []);
+  }, [key, topic, interval, revision, refreshVersion, freshness]);
+
   // Publishes the outcome of an operation that changed this resource, ahead of the next read.
   const mutate = useCallback(
     (update: (data: T | null) => T) => {

@@ -58,11 +58,11 @@ impl Application {
         .await
     }
 
-    pub async fn inspect_remote_invite(&self, invite: String) -> Result<InspectRemoteInviteResponse> {
+    pub async fn inspect_remote_invite(&self, invite: String) -> Result<PendingInboundInvite> {
         self.query(
             Payload::InspectRemoteInviteRequest(InspectRemoteInviteRequest { invite }),
             |response| match response {
-                Payload::InspectRemoteInviteResponse(response) => Some(response),
+                Payload::InspectRemoteInviteResponse(response) => response.pending,
                 _ => None,
             },
         )
@@ -80,19 +80,25 @@ impl Application {
         .await
     }
 
-    pub async fn join_remote_session(
-        &self,
-        invite: String,
-        node_name: String,
-        expected_peer_id: Option<String>,
-        accepted_capabilities: Vec<String>,
-    ) -> Result<PeerSessionInfo> {
+    pub async fn join_remote_session(&self, invite: String, node_name: String) -> Result<PeerSessionInfo> {
         self.query(
             Payload::JoinRemoteSessionRequest(JoinRemoteSessionRequest {
-                invite,
                 node_name,
-                expected_peer_id,
-                accepted_capabilities,
+                target: Some(join_remote_session_request::Target::Invite(invite)),
+            }),
+            |response| match response {
+                Payload::JoinRemoteSessionResponse(response) => response.session,
+                _ => None,
+            },
+        )
+        .await
+    }
+
+    pub async fn approve_pending_inbound(&self, peer_id: String, node_name: String) -> Result<PeerSessionInfo> {
+        self.query(
+            Payload::JoinRemoteSessionRequest(JoinRemoteSessionRequest {
+                node_name,
+                target: Some(join_remote_session_request::Target::PendingPeerId(peer_id)),
             }),
             |response| match response {
                 Payload::JoinRemoteSessionResponse(response) => response.session,

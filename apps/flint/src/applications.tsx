@@ -71,8 +71,7 @@ function useWindowPreview(app: App | undefined, revision = 0) {
   return useResource(
     supportsPreview(app) ? `preview:${nodeId ?? "local"}:${app!.host}:${app!.pid}` : null,
     (signal) => loadWindowPreview(app!.pid, nodeId, signal),
-    10000,
-    revision,
+    { interval: 10000, refreshVersion: revision },
   );
 }
 
@@ -210,11 +209,9 @@ function Fact({ label, children }: Readonly<{ label: string; children: ReactNode
 
 function QuickRun({
   app,
-  workflowsVersion,
   onChange,
 }: Readonly<{
   app: App;
-  workflowsVersion: number;
   onChange: () => void;
 }>) {
   const [code, setCode] = useState("");
@@ -225,8 +222,7 @@ function QuickRun({
   const execution = useResource(
     lastRun ? `execution:${lastRun.workflowId}:${lastRun.executionId}` : null,
     () => readExecution(lastRun!.workflowId, lastRun!.executionId, "summary"),
-    0,
-    runRevision + workflowsVersion,
+    { topic: "workflows", refreshVersion: runRevision },
   );
   const record = execution.data;
   const completed = Boolean(record && record.status !== "running");
@@ -311,13 +307,11 @@ function QuickRun({
 function ApplicationDetail({
   app,
   loading,
-  workflowsVersion,
   onAttached,
   onRefresh,
 }: Readonly<{
   app?: App;
   loading: boolean;
-  workflowsVersion: number;
   onAttached: (app: App) => void;
   onRefresh: () => void;
 }>) {
@@ -366,7 +360,7 @@ function ApplicationDetail({
       setBusyAction(null);
     }
   };
-  const related = useResource(connected ? "workflows" : null, readWorkflows, 0, workflowsVersion);
+  const related = useResource(connected ? "workflows" : null, readWorkflows, { topic: "workflows" });
   const records = related.data?.filter((item) => app && item.instance_ids.includes(app.instance_id)) ?? [];
   const hostWindow = preview.data?.window;
   const application = app ? hostDisplayName(app) : "Application";
@@ -491,9 +485,7 @@ function ApplicationDetail({
             <ErrorNotice error={preview.error} retry={preview.reload} />
             <ErrorNotice error={actionError} />
 
-            {connection === "ready" ? (
-              <QuickRun app={app} workflowsVersion={workflowsVersion} onChange={related.reload} />
-            ) : null}
+            {connection === "ready" ? <QuickRun app={app} onChange={related.reload} /> : null}
 
             {hasDetails ? (
               <List.Section title="Details">
@@ -533,14 +525,12 @@ export function Applications({
   snapshot,
   loading,
   refresh,
-  workflowsVersion = 0,
   onAttached,
 }: Readonly<{
   route: Route;
   snapshot: Snapshot | null;
   loading: boolean;
   refresh: () => void;
-  workflowsVersion?: number;
   onAttached: (app: App) => void;
 }>) {
   const [previewRevision, setPreviewRevision] = useState(0);
@@ -558,7 +548,6 @@ export function Applications({
         key={route.id}
         app={apps.find((app) => app.instance_id === route.id)}
         loading={loading}
-        workflowsVersion={workflowsVersion}
         onAttached={onAttached}
         onRefresh={reload}
       />

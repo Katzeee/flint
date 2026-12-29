@@ -84,7 +84,6 @@ async fn dispatch(backend: &BackendHandle, request: Payload) -> Result<Payload, 
         Payload::DetachRequest(req) => Payload::DetachResponse(apps::detach(backend, req).await?),
         Payload::StartWorkflowRequest(req) => {
             let workflow_id = backend.0.store.create(req.name, req.description)?;
-            backend.notify(&[StateTopic::Workflows]);
             Payload::StartWorkflowResponse(StartWorkflowResponse { workflow_id })
         }
         Payload::ListWorkflowsRequest(_) => Payload::ListWorkflowsResponse(ListWorkflowsResponse {
@@ -105,19 +104,21 @@ async fn dispatch(backend: &BackendHandle, request: Payload) -> Result<Payload, 
         Payload::ListNodesRequest(_) => Payload::ListNodesResponse(ListNodesResponse {
             nodes: backend.0.peers.list_nodes(backend),
         }),
-        Payload::CreateRemoteInviteRequest(req) => {
-            Payload::CreateRemoteInviteResponse(backend.0.peers.create_invite(backend, req.name, req.ttl_ms)?)
-        }
+        Payload::CreateRemoteInviteRequest(req) => Payload::CreateRemoteInviteResponse(backend.0.peers.create_invite(
+            backend.0.shell.node_name(),
+            req.name,
+            req.ttl_ms,
+        )?),
         Payload::WaitForPeerRequest(req) => Payload::WaitForPeerResponse(WaitForPeerResponse {
             peer: Some(backend.0.peers.wait_for_peer(req.peer_id, req.timeout_ms).await?),
         }),
-        Payload::ListPeersRequest(_) => Payload::ListPeersResponse(Box::new(backend.0.peers.list_peers(backend))),
+        Payload::ListPeersRequest(_) => Payload::ListPeersResponse(Box::new(backend.0.peers.list_peers())),
         Payload::RevokePeerRequest(req) => Payload::RevokePeerResponse(RevokePeerResponse {
             peer: Some(
                 backend
                     .0
                     .peers
-                    .close_outbound_peer(backend, &req.peer_id, "revoked_by_initiator")
+                    .close_outbound_peer(&req.peer_id, "revoked_by_initiator")
                     .await?,
             ),
         }),
@@ -126,7 +127,7 @@ async fn dispatch(backend: &BackendHandle, request: Payload) -> Result<Payload, 
         }
         Payload::CancelPendingInboundRequest(_) => {
             Payload::CancelPendingInboundResponse(CancelPendingInboundResponse {
-                cancelled: backend.0.peers.cancel_pending_inbound(backend),
+                cancelled: backend.0.peers.cancel_pending_inbound(),
             })
         }
         Payload::JoinRemoteSessionRequest(req) => Payload::JoinRemoteSessionResponse(JoinRemoteSessionResponse {

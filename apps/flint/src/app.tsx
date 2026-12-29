@@ -11,7 +11,9 @@ import {
   PageBar,
   Status,
   Text,
+  ToastProvider,
   Tooltip,
+  toast,
   type CairnAppearance,
 } from "@cairn/ui";
 import { tauriDragRegion } from "@cairn/host-tauri";
@@ -31,7 +33,7 @@ import {
 } from "./backend.js";
 import { navigate, useRoute } from "./navigation.js";
 import { Remote } from "./remote.js";
-import { messageOf, useResource } from "./resource.js";
+import { invalidateResources, messageOf, useResource } from "./resource.js";
 import { Settings } from "./settings.js";
 import { Workflows } from "./workflows.js";
 
@@ -46,9 +48,7 @@ function savedAppearance(): CairnAppearance {
 
 export function App() {
   const route = useRoute();
-  const [topicVersions, setTopicVersions] = useState({ apps: 0, peers: 0, workflows: 0 });
-  const [trayError, setTrayError] = useState("");
-  const snapshot = useResource("snapshot", readSnapshot, 0, topicVersions.apps);
+  const snapshot = useResource("snapshot", readSnapshot, { topic: "apps" });
   const [appearance, setAppearance] = useState(savedAppearance);
   const [preferenceError, setPreferenceError] = useState("");
   const [chrome, setChrome] = useState(false);
@@ -77,20 +77,12 @@ export function App() {
     void changeBackend("start");
     const stopOpened = onDesktopOpened(() => void changeBackend("start"));
     const stopState = onBackendStateChanged((event) => {
-      const topics = event.topics;
-      const all = !event.running || topics.length === 0 || topics.includes("all");
-      setTopicVersions((current) => ({
-        apps: all || topics.includes("apps") ? current.apps + 1 : current.apps,
-        peers: all || topics.includes("peers") ? current.peers + 1 : current.peers,
-        workflows: all || topics.includes("workflows") ? current.workflows + 1 : current.workflows,
-      }));
+      invalidateResources(!event.running || event.topics.length === 0 ? ["all"] : event.topics);
     });
     const stopTrayError = onTrayActionError((event) => {
-      setTrayError(`${event.action}: ${event.message}`);
+      toast({ title: event.action, description: event.message, tone: "danger" });
     });
-    const handleFocus = () => {
-      setTopicVersions((current) => ({ ...current, apps: current.apps + 1 }));
-    };
+    const handleFocus = () => invalidateResources(["apps"]);
     window.addEventListener("focus", handleFocus);
     return () => {
       stopOpened();
@@ -122,7 +114,7 @@ export function App() {
   };
   const ready = snapshot.data?.backend?.ready === true && !snapshot.error;
   const bridgePort = ready ? snapshot.data?.backend?.bridge_port : undefined;
-  const peers = useResource(ready ? "peers" : null, readPeers, 0, topicVersions.peers);
+  const peers = useResource(ready ? "peers" : null, readPeers, { topic: "peers" });
   const activeRemoteCount =
     (peers.data?.inbound ? 1 : 0) +
     (peers.data?.pending_inbound ? 1 : 0) +
@@ -145,139 +137,126 @@ export function App() {
     }));
   return (
     <CairnTheme appearance={appearance}>
-      <AppShell.Root scroll="panes" windowChrome={chrome ? tauriDragRegion : undefined}>
-        {!chrome ? (
-          <AppShell.Header>
-            <Flex align="center" gap="3">
-              <AppShell.NavigationToggle />
-              <Heading size="body-large">Flint</Heading>
-            </Flex>
-          </AppShell.Header>
-        ) : null}
-        <AppShell.Navigation collapsible label="Flint navigation">
-          <AppShell.NavGroup>
-            <AppShell.NavItem active={route.page === "apps"} href="#/apps" icon={AppWindow} badge={connectedCount}>
-              Applications
-            </AppShell.NavItem>
-            <AppShell.NavItem active={route.page === "workflows"} href="#/workflows" icon={Layers}>
-              Workflows
-            </AppShell.NavItem>
-            <AppShell.NavItem
-              active={route.page === "remote"}
-              href="#/remote"
-              icon={Globe}
-              trailing={
-                inboundAssist ? (
-                  <Tooltip content={assistLabel}>
-                    <Status tone={inboundAssist.state === "paused" ? "warning" : "info"} />
-                  </Tooltip>
-                ) : undefined
-              }
-              badge={activeRemoteCount > 0 ? activeRemoteCount : undefined}
-            >
-              Remote
-            </AppShell.NavItem>
-          </AppShell.NavGroup>
-          <AppShell.NavGroup placement="end">
-            <AppShell.NavItem
-              active={route.page === "settings" || route.page === "legal"}
-              href="#/settings"
-              icon={SettingsGlyph}
-            >
-              Settings
-            </AppShell.NavItem>
-          </AppShell.NavGroup>
-          <AppShell.NavFooter>
-            <Flex align="center" justify="between" gap="2" minWidth="0">
-              <Status tone={ready ? "success" : connecting ? "warning" : "danger"}>
-                {ready ? "Running" : connecting ? "Connecting…" : "Stopped"}
-              </Status>
-              {bridgePort ? (
-                <Text size="caption" tone="subtle">
-                  :{bridgePort}
-                </Text>
-              ) : unavailable ? (
-                <Button size="sm" variant="ghost" onClick={() => void changeBackend("start")}>
-                  Start
-                </Button>
-              ) : null}
-            </Flex>
-          </AppShell.NavFooter>
-        </AppShell.Navigation>
-        <AppShell.Main key={route.page === "apps" ? `apps/${route.id ?? ""}` : route.page}>
-          {unavailable && (route.page === "apps" || route.page === "workflows" || route.page === "remote") ? (
-            <Page.Root>
-              <PageBar.Root>
-                <PageBar.Title>
-                  {route.page === "apps" ? "Applications" : route.page === "workflows" ? "Workflows" : "Remote"}
-                </PageBar.Title>
-              </PageBar.Root>
-              <Page.Content>
-                <EmptyState role="alert">
-                  <EmptyState.Illustration>
-                    <Icon glyph={CircleAlert} size="lg" />
-                  </EmptyState.Illustration>
-                  <EmptyState.Title>
-                    {snapshot.error ? "Cannot reach the backend" : "Backend not running"}
-                  </EmptyState.Title>
-                  {unavailableDetail ? <EmptyState.Description>{unavailableDetail}</EmptyState.Description> : null}
-                  <EmptyState.Actions>
-                    {snapshot.error ? (
-                      <Button onClick={snapshot.reload}>Try again</Button>
-                    ) : (
-                      <Button onClick={() => void changeBackend("start")}>Start backend</Button>
-                    )}
-                  </EmptyState.Actions>
-                </EmptyState>
-              </Page.Content>
-            </Page.Root>
+      <ToastProvider>
+        <AppShell.Root scroll="panes" windowChrome={chrome ? tauriDragRegion : undefined}>
+          {!chrome ? (
+            <AppShell.Header>
+              <Flex align="center" gap="3">
+                <AppShell.NavigationToggle />
+                <Heading size="body-large">Flint</Heading>
+              </Flex>
+            </AppShell.Header>
           ) : null}
-          {!unavailable && route.page === "apps" ? (
-            <Applications
-              route={route}
-              snapshot={snapshot.data}
-              loading={snapshot.loading}
-              refresh={snapshot.reload}
-              workflowsVersion={topicVersions.workflows}
-              onAttached={showAttached}
-            />
-          ) : null}
-          {!unavailable && route.page === "workflows" ? (
-            <Workflows
-              selectedId={route.id}
-              executionId={route.execution}
-              apps={apps}
-              refreshVersion={topicVersions.workflows}
-            />
-          ) : null}
-          {!unavailable && route.page === "remote" ? (
-            <Remote
-              peers={peers.data}
-              loading={peers.loading}
-              error={peers.error || trayError}
-              peersVersion={topicVersions.peers}
-              refresh={() => {
-                setTrayError("");
-                peers.reload();
-              }}
-            />
-          ) : null}
-          {route.page === "settings" ? (
-            <Settings
-              appearance={appearance}
-              onAppearanceChange={updateAppearance}
-              preferenceError={preferenceError}
-              backend={ready ? (snapshot.data?.backend ?? null) : null}
-              busy={backendBusy}
-              error={backendError}
-              changeBackend={changeBackend}
-            />
-          ) : null}
-          {route.page === "legal" ? (
-            <LegalPage backLabel="Back to settings" onBack={() => navigate("settings")} />
-          ) : null}
-        </AppShell.Main>
-      </AppShell.Root>
+          <AppShell.Navigation collapsible label="Flint navigation">
+            <AppShell.NavGroup>
+              <AppShell.NavItem active={route.page === "apps"} href="#/apps" icon={AppWindow} badge={connectedCount}>
+                Applications
+              </AppShell.NavItem>
+              <AppShell.NavItem active={route.page === "workflows"} href="#/workflows" icon={Layers}>
+                Workflows
+              </AppShell.NavItem>
+              <AppShell.NavItem
+                active={route.page === "remote"}
+                href="#/remote"
+                icon={Globe}
+                trailing={
+                  inboundAssist ? (
+                    <Tooltip content={assistLabel}>
+                      <Status tone={inboundAssist.state === "paused" ? "warning" : "info"} />
+                    </Tooltip>
+                  ) : undefined
+                }
+                badge={activeRemoteCount > 0 ? activeRemoteCount : undefined}
+              >
+                Remote
+              </AppShell.NavItem>
+            </AppShell.NavGroup>
+            <AppShell.NavGroup placement="end">
+              <AppShell.NavItem
+                active={route.page === "settings" || route.page === "legal"}
+                href="#/settings"
+                icon={SettingsGlyph}
+              >
+                Settings
+              </AppShell.NavItem>
+            </AppShell.NavGroup>
+            <AppShell.NavFooter>
+              <Flex align="center" justify="between" gap="2" minWidth="0">
+                <Status tone={ready ? "success" : connecting ? "warning" : "danger"}>
+                  {ready ? "Running" : connecting ? "Connecting…" : "Stopped"}
+                </Status>
+                {bridgePort ? (
+                  <Text size="caption" tone="subtle">
+                    :{bridgePort}
+                  </Text>
+                ) : unavailable ? (
+                  <Button size="sm" variant="ghost" onClick={() => void changeBackend("start")}>
+                    Start
+                  </Button>
+                ) : null}
+              </Flex>
+            </AppShell.NavFooter>
+          </AppShell.Navigation>
+          <AppShell.Main key={route.page === "apps" ? `apps/${route.id ?? ""}` : route.page}>
+            {unavailable && (route.page === "apps" || route.page === "workflows" || route.page === "remote") ? (
+              <Page.Root>
+                <PageBar.Root>
+                  <PageBar.Title>
+                    {route.page === "apps" ? "Applications" : route.page === "workflows" ? "Workflows" : "Remote"}
+                  </PageBar.Title>
+                </PageBar.Root>
+                <Page.Content>
+                  <EmptyState role="alert">
+                    <EmptyState.Illustration>
+                      <Icon glyph={CircleAlert} size="lg" />
+                    </EmptyState.Illustration>
+                    <EmptyState.Title>
+                      {snapshot.error ? "Cannot reach the backend" : "Backend not running"}
+                    </EmptyState.Title>
+                    {unavailableDetail ? <EmptyState.Description>{unavailableDetail}</EmptyState.Description> : null}
+                    <EmptyState.Actions>
+                      {snapshot.error ? (
+                        <Button onClick={snapshot.reload}>Try again</Button>
+                      ) : (
+                        <Button onClick={() => void changeBackend("start")}>Start backend</Button>
+                      )}
+                    </EmptyState.Actions>
+                  </EmptyState>
+                </Page.Content>
+              </Page.Root>
+            ) : null}
+            {!unavailable && route.page === "apps" ? (
+              <Applications
+                route={route}
+                snapshot={snapshot.data}
+                loading={snapshot.loading}
+                refresh={snapshot.reload}
+                onAttached={showAttached}
+              />
+            ) : null}
+            {!unavailable && route.page === "workflows" ? (
+              <Workflows selectedId={route.id} executionId={route.execution} apps={apps} />
+            ) : null}
+            {!unavailable && route.page === "remote" ? (
+              <Remote peers={peers.data} loading={peers.loading} error={peers.error} refresh={peers.reload} />
+            ) : null}
+            {route.page === "settings" ? (
+              <Settings
+                appearance={appearance}
+                onAppearanceChange={updateAppearance}
+                preferenceError={preferenceError}
+                backend={ready ? (snapshot.data?.backend ?? null) : null}
+                busy={backendBusy}
+                error={backendError}
+                changeBackend={changeBackend}
+              />
+            ) : null}
+            {route.page === "legal" ? (
+              <LegalPage backLabel="Back to settings" onBack={() => navigate("settings")} />
+            ) : null}
+          </AppShell.Main>
+        </AppShell.Root>
+      </ToastProvider>
     </CairnTheme>
   );
 }

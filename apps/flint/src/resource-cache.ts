@@ -8,12 +8,14 @@ export type ResourceEntry<T> = {
   updatedAt: number;
   users: number;
   version: number;
+  topic?: string;
   request?: Request<T>;
 };
 
 // Only read results live here. Pages and their effects still unmount when navigation leaves them.
 export class ResourceCache {
   private entries = new Map<string, ResourceEntry<unknown>>();
+  private listeners = new Map<string, Set<() => void>>();
   private limit: number;
 
   constructor(limit = 64) {
@@ -24,8 +26,9 @@ export class ResourceCache {
     return this.entries.get(key) as ResourceEntry<T> | undefined;
   }
 
-  acquire<T>(key: string): ResourceEntry<T> {
+  acquire<T>(key: string, topic?: string): ResourceEntry<T> {
     const entry = this.peek<T>(key) ?? { data: null, updatedAt: 0, users: 0, version: 0 };
+    if (topic !== undefined) entry.topic = topic;
     entry.users += 1;
     this.entries.delete(key);
     this.entries.set(key, entry);
@@ -37,6 +40,36 @@ export class ResourceCache {
     entry.users -= 1;
     if (entry.users === 0) entry.request?.controller.abort();
     this.trim();
+  }
+
+  subscribe(topic: string, listener: () => void): () => void {
+    let bucket = this.listeners.get(topic);
+    if (!bucket) {
+      bucket = new Set();
+      this.listeners.set(topic, bucket);
+    }
+    bucket.add(listener);
+    return () => {
+      bucket.delete(listener);
+      if (bucket.size === 0) this.listeners.delete(topic);
+    };
+  }
+
+  // Marks both mounted and unmounted entries stale so returning to an unmounted page always re-fetches.
+  invalidateTopics(topics: readonly string[]) {
+    const all = topics.length === 0 || topics.includes("all");
+    for (const entry of this.entries.values()) {
+      if (entry.topic !== undefined && (all || topics.includes(entry.topic))) {
+        entry.updatedAt = 0;
+      }
+    }
+    const notified = new Set<() => void>();
+    for (const [topic, bucket] of this.listeners) {
+      if (all || topics.includes(topic)) {
+        for (const listener of bucket) notified.add(listener);
+      }
+    }
+    for (const listener of notified) listener();
   }
 
   read<T>(entry: ResourceEntry<T>, reader: (signal: AbortSignal) => Promise<T>): Promise<T> {

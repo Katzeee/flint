@@ -19,24 +19,23 @@ import {
 import { Check, Copy, Link2, Pause, Play, RefreshCw, Unplug, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import {
+  approvePendingInbound,
   cancelPendingInbound,
   createRemoteInvite,
   inspectRemoteInvite,
-  joinRemoteSession,
   leaveInboundAssist,
   readInboundActivity,
   revokePeer,
   setInboundAssistPaused,
   type AddressAttempt,
   type DialStage,
-  type NetworkAddressKind,
   type PeerSession,
   type PeerState,
   type PeersState,
   type RemoteDiagnosticEvent,
 } from "./backend.js";
 import { messageOf, useResource } from "./resource.js";
-import { ErrorNotice, formatTime, Loading } from "./shared.js";
+import { addressKindLabel, ErrorNotice, formatTime, Loading, NetworkAddressItems } from "./shared.js";
 
 const peerTone: Readonly<Record<PeerState, "success" | "warning" | "danger" | "neutral">> = {
   pending: "warning",
@@ -56,14 +55,6 @@ const peerLabel: Readonly<Record<PeerState, string>> = {
   offline: "Offline (reconnecting)",
   closing: "Closing",
   ended: "Ended",
-};
-
-const addressKindLabel: Readonly<Record<NetworkAddressKind, string>> = {
-  lan: "LAN",
-  tailscale: "Tailscale",
-  virtual: "Virtual",
-  loopback: "Loopback",
-  unknown: "Other",
 };
 
 const stageLabel: Readonly<Record<DialStage, string>> = {
@@ -230,13 +221,11 @@ export function Remote({
   peers,
   loading,
   error,
-  peersVersion = 0,
   refresh,
 }: Readonly<{
   peers: PeersState | null;
   loading: boolean;
   error: string;
-  peersVersion?: number;
   refresh: () => void;
 }>) {
   const [inviteName, setInviteName] = useState("");
@@ -252,15 +241,13 @@ export function Remote({
   const recentEnded = peers?.recent_ended ?? [];
   const diagnostics = peers?.diagnostics ?? [];
   const reachability = peers?.reachability ?? null;
-  const activity = useResource(inbound ? "inbound-activity" : null, () => readInboundActivity(50), 0, peersVersion);
+  const activity = useResource(inbound ? "inbound-activity" : null, () => readInboundActivity(50), { topic: "peers" });
 
-  const handleCreateInvite = async () => {
+  const runAction = async (work: () => Promise<void>) => {
     setActionError("");
     setBusy(true);
     try {
-      await createRemoteInvite(inviteName.trim(), null);
-      setInviteName("");
-      refresh();
+      await work();
     } catch (error) {
       setActionError(messageOf(error));
     } finally {
@@ -280,89 +267,48 @@ export function Remote({
     }
   };
 
-  const handleRevoke = async (peerId: string) => {
-    setActionError("");
-    setBusy(true);
-    try {
-      await revokePeer(peerId);
-      refresh();
-    } catch (error) {
-      setActionError(messageOf(error));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const handleCreateInvite = () =>
+    runAction(async () => {
+      await createRemoteInvite(inviteName.trim(), null);
+      setInviteName("");
+    });
 
-  const handleInspect = async () => {
-    if (!joinInput.trim()) return;
-    setActionError("");
-    setBusy(true);
-    try {
+  const handleRevoke = (peerId: string) =>
+    runAction(async () => {
+      await revokePeer(peerId);
+    });
+
+  const handleInspect = () => {
+    if (!joinInput.trim()) return Promise.resolve();
+    return runAction(async () => {
       await inspectRemoteInvite(joinInput.trim());
       setJoinInput("");
-      refresh();
-    } catch (error) {
-      setActionError(messageOf(error));
-      refresh();
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
-  const handleConfirmPending = async () => {
-    if (!pendingInbound) return;
-    setActionError("");
-    setBusy(true);
-    try {
-      await joinRemoteSession("", helperName.trim(), pendingInbound.peer_id, pendingInbound.capabilities);
-      refresh();
-    } catch (error) {
-      setActionError(messageOf(error));
-      refresh();
-    } finally {
-      setBusy(false);
-    }
+  const handleConfirmPending = () => {
+    if (!pendingInbound) return Promise.resolve();
+    return runAction(async () => {
+      await approvePendingInbound(pendingInbound.peer_id, helperName.trim());
+    });
   };
 
-  const handleDismissPending = async () => {
-    setActionError("");
-    setBusy(true);
-    try {
+  const handleDismissPending = () =>
+    runAction(async () => {
       await cancelPendingInbound();
-      refresh();
-    } catch (error) {
-      setActionError(messageOf(error));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
-  const handleTogglePause = async () => {
-    if (!inbound) return;
-    setActionError("");
-    setBusy(true);
-    try {
+  const handleTogglePause = () => {
+    if (!inbound) return Promise.resolve();
+    return runAction(async () => {
       await setInboundAssistPaused(inbound.state !== "paused");
-      refresh();
-    } catch (error) {
-      setActionError(messageOf(error));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
-  const handleLeave = async () => {
-    setActionError("");
-    setBusy(true);
-    try {
+  const handleLeave = () =>
+    runAction(async () => {
       await leaveInboundAssist();
-      refresh();
-    } catch (error) {
-      setActionError(messageOf(error));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   return (
     <Page.Root width="reading">
@@ -555,23 +501,7 @@ export function Remote({
             {reachability ? (
               <List.Section title="Local reachability">
                 <List.Item trailing={<Code>{reachability.port}</Code>}>Listening port</List.Item>
-                {reachability.addresses.length > 0 ? (
-                  reachability.addresses.map((network) => (
-                    <List.Item
-                      key={`${network.interface}/${network.address}`}
-                      trailing={
-                        <Flex align="center" gap="2">
-                          <Badge size="sm">{addressKindLabel[network.kind]}</Badge>
-                          <Code>{network.address}</Code>
-                        </Flex>
-                      }
-                    >
-                      {network.interface || "Network address"}
-                    </List.Item>
-                  ))
-                ) : (
-                  <List.Item trailing="None">Network addresses</List.Item>
-                )}
+                <NetworkAddressItems addresses={reachability.addresses} />
               </List.Section>
             ) : null}
           </>

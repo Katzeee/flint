@@ -1,8 +1,8 @@
 //! Desktop IPC commands and the registry used by both Tauri and binding generation.
 use crate::application::{
     App, Application, ApplicationInfo, BackendStopped, CreateRemoteInviteResponse, DetachResponse, ExecuteRequest,
-    ExecuteResponse, Execution, ExecutionView, Failure, GetAppInfoResponse, InspectRemoteInviteResponse,
-    ListPeersResponse, NodeInfo, PeerSessionInfo, PingResponse, RemoteActivityEntry, Snapshot, StateTopic, Workflow,
+    ExecuteResponse, Execution, ExecutionView, Failure, GetAppInfoResponse, ListPeersResponse, NodeInfo,
+    PeerSessionInfo, PendingInboundInvite, PingResponse, RemoteActivityEntry, Snapshot, StateTopic, Workflow,
     WorkflowSummary,
 };
 use std::sync::Arc;
@@ -219,7 +219,7 @@ async fn revoke_peer(state: tauri::State<'_, Application>, peer_id: String) -> R
 async fn inspect_remote_invite(
     state: tauri::State<'_, Application>,
     invite: String,
-) -> Result<InspectRemoteInviteResponse, Failure> {
+) -> Result<PendingInboundInvite, Failure> {
     state.inspect_remote_invite(invite).await
 }
 
@@ -231,16 +231,22 @@ async fn cancel_pending_inbound(state: tauri::State<'_, Application>) -> Result<
 
 #[tauri::command]
 #[specta::specta]
+async fn approve_pending_inbound(
+    state: tauri::State<'_, Application>,
+    peer_id: String,
+    node_name: String,
+) -> Result<PeerSessionInfo, Failure> {
+    state.approve_pending_inbound(peer_id, node_name).await
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn join_remote_session(
     state: tauri::State<'_, Application>,
     invite: String,
     node_name: String,
-    expected_peer_id: Option<String>,
-    accepted_capabilities: Vec<String>,
 ) -> Result<PeerSessionInfo, Failure> {
-    state
-        .join_remote_session(invite, node_name, expected_peer_id, accepted_capabilities)
-        .await
+    state.join_remote_session(invite, node_name).await
 }
 
 #[tauri::command]
@@ -291,6 +297,7 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             revoke_peer,
             inspect_remote_invite,
             cancel_pending_inbound,
+            approve_pending_inbound,
             join_remote_session,
             set_inbound_assist_paused,
             leave_inbound_assist,

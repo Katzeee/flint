@@ -1,6 +1,5 @@
 import {
   AlertDialog,
-  Badge,
   Button,
   Code,
   Flex,
@@ -15,17 +14,9 @@ import {
 } from "@cairn/ui";
 import { Monitor, Moon, Sun } from "lucide-react";
 import { useState } from "react";
-import { type BackendStatus, type NetworkAddressKind, readBridgeToken, readDesktopInfo } from "./backend.js";
+import { type BackendStatus, readBridgeToken, readDesktopInfo } from "./backend.js";
 import { useResource } from "./resource.js";
-import { ErrorNotice } from "./shared.js";
-
-const addressKindLabel: Readonly<Record<NetworkAddressKind, string>> = {
-  lan: "LAN",
-  tailscale: "Tailscale",
-  virtual: "Virtual",
-  loopback: "Loopback",
-  unknown: "Other",
-};
+import { ErrorNotice, NetworkAddressItems } from "./shared.js";
 
 export function Settings({
   appearance,
@@ -135,23 +126,7 @@ export function Settings({
 
         <List.Section title="Remote Bridges">
           {backend ? (
-            backend.bridge_addresses.length > 0 ? (
-              backend.bridge_addresses.map((network) => (
-                <List.Item
-                  key={`${network.interface}/${network.address}`}
-                  trailing={
-                    <Flex align="center" gap="2">
-                      <Badge size="sm">{addressKindLabel[network.kind]}</Badge>
-                      <Code>{network.address}</Code>
-                    </Flex>
-                  }
-                >
-                  {network.interface || "Network address"}
-                </List.Item>
-              ))
-            ) : (
-              <List.Item trailing="None">Network addresses</List.Item>
-            )
+            <NetworkAddressItems addresses={backend.bridge_addresses} />
           ) : (
             <List.Item trailing="—">Network addresses</List.Item>
           )}

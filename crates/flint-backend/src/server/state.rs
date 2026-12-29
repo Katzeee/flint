@@ -1,6 +1,6 @@
-use crate::server::executions::ExecutionSink;
-use flint_contracts::protocol::{Envelope, Failure, RegisterInstance, SessionState, SessionStateUpdate};
-use std::{collections::HashMap, time::Instant};
+use crate::server::{StateNotifier, executions::ExecutionSink};
+use flint_contracts::protocol::{Envelope, Failure, RegisterInstance, SessionState, SessionStateUpdate, StateTopic};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -25,14 +25,23 @@ pub(super) struct Job {
     pub(super) sink: ExecutionSink,
 }
 
-#[derive(Default)]
 pub(super) struct State {
     pub(super) sessions: HashMap<String, Session>,
     pub(super) jobs: HashMap<String, Job>,
     pub(super) stopping: bool,
+    events: Arc<StateNotifier>,
 }
 
 impl State {
+    pub(super) fn new(events: Arc<StateNotifier>) -> Self {
+        Self {
+            sessions: HashMap::new(),
+            jobs: HashMap::new(),
+            stopping: false,
+            events,
+        }
+    }
+
     pub(super) fn session_for_instance(&self, instance_id: &str) -> Option<(&String, &Session)> {
         self.sessions
             .iter()
@@ -60,6 +69,7 @@ impl State {
                 session_reason,
             },
         );
+        self.events.notify(&[StateTopic::Apps]);
         (session_id, cancel, jobs)
     }
 
@@ -88,6 +98,7 @@ impl State {
         } else {
             Vec::new()
         };
+        self.events.notify(&[StateTopic::Apps]);
         (next_state, update.reason, orphaned_jobs)
     }
 
@@ -102,6 +113,7 @@ impl State {
             .filter(|(_, job)| job.session_id == session_id)
             .map(|(id, _)| id.clone())
             .collect();
+        self.events.notify(&[StateTopic::Apps]);
         requests.into_iter().filter_map(|id| self.jobs.remove(&id)).collect()
     }
 }

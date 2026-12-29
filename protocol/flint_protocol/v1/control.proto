@@ -261,7 +261,7 @@ message PeerSessionInfo {
   RemoteDiagnosticEvent last_diagnostic = 14;
 }
 
-message PendingInboundInviteInfo {
+message PendingInboundInvite {
   string peer_id = 1;
   string initiator_name = 2;
   string initiator_flint_version = 3;
@@ -298,7 +298,7 @@ message ListPeersResponse {
   repeated PeerSessionInfo outbound = 1;
   PeerSessionInfo inbound = 2;
   repeated PeerSessionInfo recent_ended = 3;
-  PendingInboundInviteInfo pending_inbound = 4;
+  PendingInboundInvite pending_inbound = 4;
   repeated RemoteDiagnosticEvent diagnostics = 5;
   LocalReachability reachability = 6;
 }
@@ -314,14 +314,7 @@ message InspectRemoteInviteRequest {
   string invite = 1;
 }
 message InspectRemoteInviteResponse {
-  string peer_id = 1;
-  string initiator_name = 2;
-  string initiator_flint_version = 3;
-  string expires_at = 4;
-  repeated string capabilities = 5;
-  string selected_address = 6;
-  string fingerprint = 7;
-  repeated AddressAttempt attempts = 8;
+  PendingInboundInvite pending = 1;
 }
 
 message CancelPendingInboundRequest {}
@@ -336,10 +329,11 @@ message StateChangedEvent {
 }
 
 message JoinRemoteSessionRequest {
-  string invite = 1;
-  string node_name = 2;
-  optional string expected_peer_id = 3;
-  repeated string accepted_capabilities = 4;
+  string node_name = 1;
+  oneof target {
+    string invite = 2;
+    string pending_peer_id = 3;
+  }
 }
 message JoinRemoteSessionResponse {
   PeerSessionInfo session = 1;

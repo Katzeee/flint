@@ -1,13 +1,12 @@
 //! Initiator-side (A) TLS 1.3 Peer handler on the Bridge port and A -> B multiplexed RPC forwarding.
 
-use super::{commands::PeerCommand, *};
-use crate::store::now as iso_now;
+use super::{commands::PeerCommand, dial, *};
 use flint_contracts::{
     protocol::{
         App, DetachResponse, DialStage, ExecutionStatus, Failure, FailureCode, GetAppInfoResponse, HostExecuteResponse,
         PeerAttachRequest, PeerConnectRequest, PeerConnected, PeerDetachRequest, PeerExecuteRequest,
         PeerFocusAppRequest, PeerGetAppInfoRequest, PeerHeartbeatAck, PeerListAppsRequest, PeerPairRequest,
-        PeerPairResponse, PeerPreflightRequest, PeerPreflightResponse, PeerState, RemoteDiagnosticEvent, StateTopic,
+        PeerPairResponse, PeerPreflightRequest, PeerPreflightResponse, PeerState, StateTopic,
     },
     remote::{
         PEER_PREAUTH_MAX_FRAME_BYTES, PEER_PREAUTH_TIMEOUT, PEER_PROTOCOL_VERSION, constant_time_eq,
@@ -15,7 +14,6 @@ use flint_contracts::{
     },
 };
 use futures_util::StreamExt;
-use rustls::AlertDescription;
 use tokio::net::TcpStream;
 use tokio_rustls::server::TlsStream;
 
@@ -35,43 +33,17 @@ fn record_inbound_handshake_failure(
     error_code: impl Into<String>,
     summary: impl Into<String>,
 ) {
-    backend.0.peers.record_diagnostic(
-        backend,
-        RemoteDiagnosticEvent {
-            timestamp: iso_now(),
-            operation: "inbound_handshake".into(),
-            peer_id,
-            remote_address: remote_addr,
-            stage: stage as i32,
-            ok: false,
-            elapsed_ms,
-            error_code: Some(error_code.into()),
-            summary: summary.into(),
-            attempts: Vec::new(),
-        },
-    );
-}
-
-fn classify_inbound_tls_error(err: &io::Error) -> (DialStage, FailureCode, String) {
-    if let Some(tls_err) = err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
-        if matches!(
-            tls_err,
-            rustls::Error::AlertReceived(
-                AlertDescription::BadCertificate | AlertDescription::UnknownCA | AlertDescription::CertificateUnknown
-            )
-        ) {
-            return (
-                DialStage::Identity,
-                FailureCode::TlsIdentityMismatch,
-                "remote peer rejected this machine's TLS fingerprint (stale or mismatched invite)".into(),
-            );
-        }
-    }
-    (
-        DialStage::Tls,
-        FailureCode::TlsHandshakeFailed,
-        format!("inbound TLS handshake failed: {err}"),
-    )
+    backend.0.peers.record_diagnostic(dial::diagnostic_event(
+        "inbound_handshake",
+        peer_id,
+        remote_addr,
+        stage,
+        false,
+        elapsed_ms,
+        Some(error_code.into()),
+        summary,
+        Vec::new(),
+    ));
 }
 
 /// Handles an incoming TLS 1.3 Peer connection on the Bridge port.
@@ -84,7 +56,7 @@ pub(crate) async fn handle_tls_connection(backend: BackendHandle, socket: TcpStr
         Ok(Ok(stream)) => stream,
         Ok(Err(err)) => {
             let elapsed_ms = started.elapsed().as_millis() as u64;
-            let (stage, code, summary) = classify_inbound_tls_error(&err);
+            let (stage, code, summary) = dial::classify_inbound_tls_error(&err);
             record_inbound_handshake_failure(&backend, None, remote_addr, stage, elapsed_ms, code.as_str(), summary);
             return Err(err).context("peer TLS handshake failed");
         }
@@ -158,8 +130,7 @@ async fn handle_preflight(
     started: Instant,
 ) -> Result<()> {
     let presented_hash = hash_secret(&req.invite_secret);
-    let response = {
-        let store = backend.0.peers.store.lock().unwrap();
+    let response = backend.0.peers.read(|store| {
         let now = Instant::now();
         let matched = store.outbound.values().find(|peer| {
             peer.invite_secret_hash
@@ -196,7 +167,7 @@ async fn handle_preflight(
                 }
             }
         }
-    };
+    });
 
     match response {
         Ok(resp) => {
@@ -228,10 +199,9 @@ async fn handle_pair(
     started: Instant,
 ) -> Result<()> {
     let presented_hash = hash_secret(&req.invite_secret);
-    let response = {
-        let mut store = backend.0.peers.store.lock().unwrap();
+    let response = backend.0.peers.mutate_if(|store| {
         let now = Instant::now();
-        match store.outbound.get_mut(&req.peer_id) {
+        let res = match store.outbound.get_mut(&req.peer_id) {
             None => Err(Failure::new(FailureCode::InviteInvalid)),
             Some(peer) => {
                 let secret_ok = peer
@@ -285,12 +255,13 @@ async fn handle_pair(
                     }
                 }
             }
-        }
-    };
+        };
+        let topics: &'static [StateTopic] = if res.is_ok() { &[StateTopic::Peers] } else { &[] };
+        (res, topics)
+    });
 
     match response {
         Ok(resp) => {
-            backend.notify(&[StateTopic::Peers]);
             wire.send(envelope(request_id, Payload::PeerPairResponse(resp))).await?;
             Ok(())
         }
@@ -321,8 +292,7 @@ async fn handle_connect(
     let peer_id = req.peer_id.clone();
 
     // Validate under lock BEFORE upgrading frame limits or sending PeerConnected.
-    let admission = {
-        let mut store = backend.0.peers.store.lock().unwrap();
+    let admission = backend.0.peers.mutate(&[], |store| {
         let now = Instant::now();
         match store.outbound.get_mut(&peer_id) {
             None => Err(Failure::new(FailureCode::PeerClosed)),
@@ -358,7 +328,7 @@ async fn handle_connect(
                 }
             }
         }
-    };
+    });
 
     let (conn_gen, prev_channel) = match admission {
         Ok(ok) => ok,
@@ -392,7 +362,7 @@ async fn handle_connect(
         .send(envelope(request_id, Payload::PeerConnected(connected_msg)))
         .await
     {
-        backend.0.peers.mark_outbound_offline(&backend, &peer_id, conn_gen);
+        backend.0.peers.mark_outbound_offline(&peer_id, conn_gen);
         return Err(err.into());
     }
 
@@ -405,13 +375,12 @@ async fn handle_connect(
         cancel: cancel.clone(),
     };
 
-    let waiters = {
-        let mut store = backend.0.peers.store.lock().unwrap();
+    let Some((info, waiters)) = backend.0.peers.mutate_if(|store| {
         let Some(peer) = store.outbound.get_mut(&peer_id) else {
-            return Ok(());
+            return (None, &[]);
         };
         if peer.conn_gen != conn_gen || !peer.allow_reconnect {
-            return Ok(());
+            return (None, &[]);
         }
         peer.channel = Some(channel.clone());
         peer.handshake_deadline = None;
@@ -426,12 +395,13 @@ async fn handle_connect(
         peer.last_heartbeat = Instant::now();
         let info = peer.to_info();
         let waiters: Vec<_> = peer.waiters.drain(..).collect();
-        (info, waiters)
+        (Some((info, waiters)), &[StateTopic::Peers, StateTopic::Apps][..])
+    }) else {
+        return Ok(());
     };
-    for waiter in waiters.1 {
-        let _ = waiter.send(Ok(waiters.0.clone()));
+    for waiter in waiters {
+        let _ = waiter.send(Ok(info.clone()));
     }
-    backend.notify(&[StateTopic::Peers, StateTopic::Apps]);
 
     let (sink, mut stream) = wire.split();
     let writer = tokio::spawn(run_priority_writer(sink, hb_rx, rpc_rx, cancel.clone()));
@@ -447,20 +417,21 @@ async fn handle_connect(
         };
         match message.payload.unwrap() {
             Payload::PeerHeartbeat(hb) => {
-                let (ack, changed, pending_execs) = {
-                    let mut store = backend.0.peers.store.lock().unwrap();
+                let (ack, pending_execs) = backend.0.peers.mutate_if(|store| {
                     if let Some(peer) = store.outbound.get_mut(&peer_id).filter(|p| p.conn_gen == conn_gen) {
                         peer.last_heartbeat = Instant::now();
                         let prev_state = peer.state;
                         let pending = apply_pause_state(peer, hb.paused, hb.pause_revision);
-                        (true, peer.state != prev_state, pending)
+                        let topics: &'static [StateTopic] = if peer.state != prev_state {
+                            &[StateTopic::Peers, StateTopic::Apps]
+                        } else {
+                            &[]
+                        };
+                        ((true, pending), topics)
                     } else {
-                        (false, false, Vec::new())
+                        ((false, Vec::new()), &[])
                     }
-                };
-                if changed {
-                    backend.notify(&[StateTopic::Peers, StateTopic::Apps]);
-                }
+                });
                 for exec in pending_execs {
                     exec.fail_disconnected();
                 }
@@ -472,18 +443,21 @@ async fn handle_connect(
                 }
             }
             Payload::PeerStateUpdate(update) => {
-                let (changed, pending_execs) = {
-                    let mut store = backend.0.peers.store.lock().unwrap();
+                let Some(pending_execs) = backend.0.peers.mutate_if(|store| {
                     let Some(peer) = store.outbound.get_mut(&peer_id).filter(|p| p.conn_gen == conn_gen) else {
-                        break;
+                        return (None, &[]);
                     };
                     let prev_state = peer.state;
                     let pending = apply_pause_state(peer, update.paused, update.pause_revision);
-                    (peer.state != prev_state, pending)
+                    let topics: &'static [StateTopic] = if peer.state != prev_state {
+                        &[StateTopic::Peers, StateTopic::Apps]
+                    } else {
+                        &[]
+                    };
+                    (Some(pending), topics)
+                }) else {
+                    break;
                 };
-                if changed {
-                    backend.notify(&[StateTopic::Peers, StateTopic::Apps]);
-                }
                 for exec in pending_execs {
                     exec.fail_disconnected();
                 }
@@ -495,12 +469,11 @@ async fn handle_connect(
                 } else {
                     bye.reason.as_str()
                 };
-                let _ = backend.0.peers.close_outbound_peer(&backend, &peer_id, reason).await;
+                let _ = backend.0.peers.close_outbound_peer(&peer_id, reason).await;
                 break;
             }
             Payload::ExecutionOutputUpdate(update) => {
-                let sink = {
-                    let store = backend.0.peers.store.lock().unwrap();
+                let sink = backend.0.peers.read(|store| {
                     store.outbound.get(&peer_id).and_then(|peer| {
                         (peer.conn_gen == conn_gen)
                             .then(|| peer.pending_rpcs.get(&message.request_id))
@@ -510,14 +483,13 @@ async fn handle_connect(
                                 PendingPeerRequest::Unary(_) => None,
                             })
                     })
-                };
+                });
                 if let Some(sink) = sink {
                     sink.send(update);
                 }
             }
             Payload::PeerExecuteResponse(resp) => {
-                let completed = {
-                    let mut store = backend.0.peers.store.lock().unwrap();
+                let completed = backend.0.peers.mutate(&[], |store| {
                     store.outbound.get_mut(&peer_id).and_then(|peer| {
                         if peer.conn_gen != conn_gen {
                             return None;
@@ -526,7 +498,7 @@ async fn handle_connect(
                         peer.activity.end_op(true);
                         Some(req)
                     })
-                };
+                });
                 if let Some(PendingPeerRequest::Execution(sink)) = completed {
                     sink.on_finish(HostExecuteResponse {
                         status: resp.status,
@@ -536,8 +508,7 @@ async fn handle_connect(
                 }
             }
             Payload::Failure(failure) => {
-                let completed = {
-                    let mut store = backend.0.peers.store.lock().unwrap();
+                let completed = backend.0.peers.mutate(&[], |store| {
                     store.outbound.get_mut(&peer_id).and_then(|peer| {
                         if peer.conn_gen != conn_gen {
                             return None;
@@ -549,7 +520,7 @@ async fn handle_connect(
                         }
                         Some(req)
                     })
-                };
+                });
                 if let Some(req) = completed {
                     match req {
                         PendingPeerRequest::Unary(tx) => {
@@ -566,15 +537,14 @@ async fn handle_connect(
                 }
             }
             other => {
-                let completed = {
-                    let mut store = backend.0.peers.store.lock().unwrap();
+                let completed = backend.0.peers.mutate(&[], |store| {
                     store.outbound.get_mut(&peer_id).and_then(|peer| {
                         if peer.conn_gen != conn_gen {
                             return None;
                         }
                         peer.pending_rpcs.remove(&message.request_id)
                     })
-                };
+                });
                 if let Some(PendingPeerRequest::Unary(tx)) = completed {
                     let _ = tx.send(Ok(other));
                 }
@@ -585,7 +555,7 @@ async fn handle_connect(
     cancel.cancel();
     let _ = writer.await;
     if !explicit_goodbye {
-        backend.0.peers.mark_outbound_offline(&backend, &peer_id, conn_gen);
+        backend.0.peers.mark_outbound_offline(&peer_id, conn_gen);
     }
     Ok(())
 }
@@ -630,8 +600,7 @@ async fn call_peer_unary(
     counts_as_activity: bool,
 ) -> std::result::Result<Payload, Failure> {
     let request_id = Uuid::new_v4().simple().to_string();
-    let (channel, rx) = {
-        let mut store = backend.0.peers.store.lock().unwrap();
+    let (channel, rx) = backend.0.peers.mutate(&[], |store| {
         let Some(peer) = store.outbound.get_mut(peer_id) else {
             return Err(Failure::with_message(
                 FailureCode::NodeNotFound,
@@ -645,17 +614,18 @@ async fn call_peer_unary(
         if counts_as_activity {
             peer.activity.begin_op();
         }
-        (channel, rx)
-    };
+        Ok((channel, rx))
+    })?;
 
     if let Err(failure) = channel.send_rpc(envelope(request_id.clone(), payload)).await {
-        let mut store = backend.0.peers.store.lock().unwrap();
-        if let Some(peer) = store.outbound.get_mut(peer_id) {
-            peer.pending_rpcs.remove(&request_id);
-            if counts_as_activity {
-                peer.activity.end_op(false);
+        backend.0.peers.mutate(&[], |store| {
+            if let Some(peer) = store.outbound.get_mut(peer_id) {
+                peer.pending_rpcs.remove(&request_id);
+                if counts_as_activity {
+                    peer.activity.end_op(false);
+                }
             }
-        }
+        });
         return Err(failure);
     }
 
@@ -663,10 +633,11 @@ async fn call_peer_unary(
         Ok(Ok(res)) => res,
         Ok(Err(_)) => Err(Failure::new(FailureCode::PeerOffline)),
         Err(_) => {
-            let mut store = backend.0.peers.store.lock().unwrap();
-            if let Some(peer) = store.outbound.get_mut(peer_id) {
-                peer.pending_rpcs.remove(&request_id);
-            }
+            backend.0.peers.mutate(&[], |store| {
+                if let Some(peer) = store.outbound.get_mut(peer_id) {
+                    peer.pending_rpcs.remove(&request_id);
+                }
+            });
             Err(Failure::with_message(
                 FailureCode::PeerOffline,
                 "remote peer request timed out",
@@ -675,10 +646,11 @@ async fn call_peer_unary(
     };
 
     if counts_as_activity {
-        let mut store = backend.0.peers.store.lock().unwrap();
-        if let Some(peer) = store.outbound.get_mut(peer_id) {
-            peer.activity.end_op(response.is_ok());
-        }
+        backend.0.peers.mutate(&[], |store| {
+            if let Some(peer) = store.outbound.get_mut(peer_id) {
+                peer.activity.end_op(response.is_ok());
+            }
+        });
     }
 
     response
@@ -717,13 +689,9 @@ pub(crate) async fn list_apps(
         ));
     };
     let mut apps = resp.apps;
-    backend
-        .0
-        .peers
-        .store
-        .lock()
-        .unwrap()
-        .observe_remote_apps(peer_id, &mut apps, is_full_snapshot);
+    backend.0.peers.mutate(&[], |store| {
+        store.observe_remote_apps(peer_id, &mut apps, is_full_snapshot)
+    });
     Ok(apps)
 }
 
@@ -749,13 +717,9 @@ pub(crate) async fn app_info(
         .info
         .ok_or_else(|| Failure::with_message(FailureCode::InternalError, "missing app info from peer"))?;
     if let Some(app) = info.app.as_mut() {
-        backend
-            .0
-            .peers
-            .store
-            .lock()
-            .unwrap()
-            .observe_remote_apps(peer_id, std::slice::from_mut(app), false);
+        backend.0.peers.mutate(&[], |store| {
+            store.observe_remote_apps(peer_id, std::slice::from_mut(app), false)
+        });
     }
     Ok(info)
 }
@@ -799,13 +763,9 @@ pub(crate) async fn attach(
     let mut app = resp
         .app
         .ok_or_else(|| Failure::with_message(FailureCode::InternalError, "missing attached app from peer"))?;
-    backend
-        .0
-        .peers
-        .store
-        .lock()
-        .unwrap()
-        .observe_remote_apps(peer_id, std::slice::from_mut(&mut app), false);
+    backend.0.peers.mutate(&[], |store| {
+        store.observe_remote_apps(peer_id, std::slice::from_mut(&mut app), false)
+    });
     Ok(app)
 }
 
@@ -829,14 +789,15 @@ pub(crate) async fn detach(
 
 /// Verifies that outbound peer `peer_id` is connected and authorized for `exec`.
 pub(crate) fn require_execution_ready(backend: &BackendHandle, peer_id: &str) -> std::result::Result<(), Failure> {
-    let store = backend.0.peers.store.lock().unwrap();
-    let Some(peer) = store.outbound.get(peer_id) else {
-        return Err(Failure::with_message(
-            FailureCode::NodeNotFound,
-            format!("unknown node {peer_id}"),
-        ));
-    };
-    peer.require_connected_channel("exec").map(|_| ())
+    backend.0.peers.read(|store| {
+        let Some(peer) = store.outbound.get(peer_id) else {
+            return Err(Failure::with_message(
+                FailureCode::NodeNotFound,
+                format!("unknown node {peer_id}"),
+            ));
+        };
+        peer.require_connected_channel("exec").map(|_| ())
+    })
 }
 
 /// Dispatches an execution from A to remote peer B, delivering streamed output and completion to `sink`.
@@ -849,8 +810,7 @@ pub(crate) fn dispatch_execution(
     sink: executions::ExecutionSink,
 ) -> std::result::Result<(), Failure> {
     let request_id = Uuid::new_v4().simple().to_string();
-    let channel = {
-        let mut store = backend.0.peers.store.lock().unwrap();
+    let channel = backend.0.peers.mutate(&[], |store| {
         let Some(peer) = store.outbound.get_mut(peer_id) else {
             return Err(Failure::with_message(
                 FailureCode::NodeNotFound,
@@ -861,8 +821,8 @@ pub(crate) fn dispatch_execution(
         peer.pending_rpcs
             .insert(request_id.clone(), PendingPeerRequest::Execution(sink));
         peer.activity.begin_op();
-        channel
-    };
+        Ok(channel)
+    })?;
 
     let wire_msg = envelope(
         request_id.clone(),
@@ -876,14 +836,13 @@ pub(crate) fn dispatch_execution(
     let peer_id_owned = peer_id.to_string();
     tokio::spawn(async move {
         if channel.send_rpc(wire_msg).await.is_err() {
-            let failed = {
-                let mut store = backend_clone.0.peers.store.lock().unwrap();
+            let failed = backend_clone.0.peers.mutate(&[], |store| {
                 store.outbound.get_mut(&peer_id_owned).and_then(|peer| {
                     let req = peer.pending_rpcs.remove(&request_id)?;
                     peer.activity.end_op(false);
                     Some(req)
                 })
-            };
+            });
             if let Some(req) = failed {
                 req.fail_disconnected();
             }

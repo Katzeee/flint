@@ -23,9 +23,9 @@ use flint_contracts::config::Config;
 pub use flint_contracts::protocol::{
     AddressAttempt, App, CreateRemoteInviteResponse, DEFAULT_WORKFLOW_ID, DetachResponse, DialStage, ExecuteRequest,
     ExecuteResponse, Execution, ExecutionStatus, ExecutionView, Failure, FailureCode, GetAppInfoResponse,
-    InspectRemoteInviteResponse, ListPeersResponse, LocalReachability, NetworkAddressKind, NodeInfo, PeerSessionInfo,
-    PeerState, PendingInboundInviteInfo, PingResponse, RemoteActivityEntry, RemoteDiagnosticEvent, SessionState,
-    StartWorkflowRequest, StartWorkflowResponse, StateChangedEvent, StateTopic, Workflow, WorkflowSummary,
+    ListPeersResponse, LocalReachability, NetworkAddressKind, NodeInfo, PeerSessionInfo, PeerState,
+    PendingInboundInvite, PingResponse, RemoteActivityEntry, RemoteDiagnosticEvent, SessionState, StartWorkflowRequest,
+    StartWorkflowResponse, StateChangedEvent, StateTopic, Workflow, WorkflowSummary,
 };
 pub use flint_hosts::PrepareEnvOutcome;
 pub type Result<T> = std::result::Result<T, Failure>;

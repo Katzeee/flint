@@ -297,20 +297,15 @@ export function Workflows({
   selectedId,
   executionId,
   apps,
-  refreshVersion = 0,
 }: Readonly<{
   selectedId?: string;
   executionId?: string;
   apps: readonly App[];
-  refreshVersion?: number;
 }>) {
-  const index = useResource("workflows", readWorkflows, 0, refreshVersion);
-  const selected = useResource(
-    selectedId ? `workflow:${selectedId}` : null,
-    () => readWorkflow(selectedId!),
-    0,
-    refreshVersion,
-  );
+  const index = useResource("workflows", readWorkflows, { topic: "workflows" });
+  const selected = useResource(selectedId ? `workflow:${selectedId}` : null, () => readWorkflow(selectedId!), {
+    topic: "workflows",
+  });
   const [query, setQuery] = useState("");
   const workflows = index.data ?? [];
   const trimmed = query.trim().toLowerCase();

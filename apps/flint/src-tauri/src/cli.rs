@@ -361,7 +361,7 @@ enum Output {
     RemoteInvite(application::CreateRemoteInviteResponse),
     RemotePeers(Box<application::ListPeersResponse>),
     RemoteSession(application::PeerSessionInfo),
-    RemoteInspect(application::InspectRemoteInviteResponse),
+    RemoteInspect(application::PendingInboundInvite),
     RemotePendingCancelled {
         cancelled: bool,
     },
@@ -616,31 +616,14 @@ async fn dispatch(command: Command, execute: Option<ExecuteRequest>, invite_text
             RemoteCommand::Join { name, yes, .. } => {
                 let app = running_application().await?;
                 match (invite_text, yes) {
+                    (Some(invite), true) => Output::RemoteSession(app.join_remote_session(invite, name).await?),
+                    (None, true) => Output::RemoteSession(app.approve_pending_inbound(String::new(), name).await?),
                     (Some(invite), false) => {
-                        let inspected = app.inspect_remote_invite(invite).await?;
+                        let pending = app.inspect_remote_invite(invite).await?;
                         return Err(Failure::with_message(
                             FailureCode::InvalidArguments,
                             format!(
                                 "staged pending invite from {:?} ({}, expires {}, capabilities {:?}); approve in GUI or run `flint remote join --yes`",
-                                inspected.initiator_name,
-                                inspected.selected_address,
-                                inspected.expires_at,
-                                inspected.capabilities
-                            ),
-                        ));
-                    }
-                    (None, false) => {
-                        let peers = app.list_peers().await?;
-                        let Some(pending) = peers.pending_inbound else {
-                            return Err(Failure::with_message(
-                                FailureCode::InviteInvalid,
-                                "no pending invite staged; pass an invite URI or run `flint remote inspect` first",
-                            ));
-                        };
-                        return Err(Failure::with_message(
-                            FailureCode::InvalidArguments,
-                            format!(
-                                "review pending invite from {:?} ({}, expires {}, capabilities {:?}) and re-run `flint remote join --yes`",
                                 pending.initiator_name,
                                 pending.selected_address,
                                 pending.expires_at,
@@ -648,11 +631,11 @@ async fn dispatch(command: Command, execute: Option<ExecuteRequest>, invite_text
                             ),
                         ));
                     }
-                    (Some(invite), true) => {
-                        Output::RemoteSession(app.join_remote_session(invite, name, None, Vec::new()).await?)
-                    }
-                    (None, true) => {
-                        Output::RemoteSession(app.join_remote_session(String::new(), name, None, Vec::new()).await?)
+                    (None, false) => {
+                        return Err(Failure::with_message(
+                            FailureCode::InvalidArguments,
+                            "pass `--yes` to approve the staged pending invite, or provide an invite URI",
+                        ));
                     }
                 }
             }

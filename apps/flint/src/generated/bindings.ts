@@ -23,9 +23,10 @@ export const commands = {
 	listPeers: () => __TAURI_INVOKE<ListPeersResponse_Serialize>("list_peers"),
 	createRemoteInvite: (name: string, ttlMs: number | null) => __TAURI_INVOKE<CreateRemoteInviteResponse>("create_remote_invite", { name, ttlMs }),
 	revokePeer: (peerId: string) => __TAURI_INVOKE<PeerSessionInfo_Serialize>("revoke_peer", { peerId }),
-	inspectRemoteInvite: (invite: string) => __TAURI_INVOKE<InspectRemoteInviteResponse_Serialize>("inspect_remote_invite", { invite }),
+	inspectRemoteInvite: (invite: string) => __TAURI_INVOKE<PendingInboundInvite_Serialize>("inspect_remote_invite", { invite }),
 	cancelPendingInbound: () => __TAURI_INVOKE<boolean>("cancel_pending_inbound"),
-	joinRemoteSession: (invite: string, nodeName: string, expectedPeerId: string | null, acceptedCapabilities: string[]) => __TAURI_INVOKE<PeerSessionInfo_Serialize>("join_remote_session", { invite, nodeName, expectedPeerId, acceptedCapabilities }),
+	approvePendingInbound: (peerId: string, nodeName: string) => __TAURI_INVOKE<PeerSessionInfo_Serialize>("approve_pending_inbound", { peerId, nodeName }),
+	joinRemoteSession: (invite: string, nodeName: string) => __TAURI_INVOKE<PeerSessionInfo_Serialize>("join_remote_session", { invite, nodeName }),
 	setInboundAssistPaused: (paused: boolean) => __TAURI_INVOKE<PeerSessionInfo_Serialize>("set_inbound_assist_paused", { paused }),
 	leaveInboundAssist: () => __TAURI_INVOKE<PeerSessionInfo_Serialize>("leave_inbound_assist"),
 	inboundActivity: (limit: number) => __TAURI_INVOKE<RemoteActivityEntry[]>("inbound_activity", { limit }),
@@ -254,37 +255,13 @@ export type GetAppInfoResponse_Serialize = {
 	preview?: Preview_Serialize | null,
 };
 
-export type InspectRemoteInviteResponse = InspectRemoteInviteResponse_Serialize | InspectRemoteInviteResponse_Deserialize;
-
-export type InspectRemoteInviteResponse_Deserialize = {
-	peer_id: string,
-	initiator_name: string,
-	initiator_flint_version: string,
-	expires_at: string,
-	capabilities: string[],
-	selected_address: string,
-	fingerprint: string,
-	attempts: AddressAttempt_Deserialize[],
-};
-
-export type InspectRemoteInviteResponse_Serialize = {
-	peer_id: string,
-	initiator_name: string,
-	initiator_flint_version: string,
-	expires_at: string,
-	capabilities: string[],
-	selected_address: string,
-	fingerprint: string,
-	attempts: AddressAttempt_Serialize[],
-};
-
 export type ListPeersResponse = ListPeersResponse_Serialize | ListPeersResponse_Deserialize;
 
 export type ListPeersResponse_Deserialize = {
 	outbound: PeerSessionInfo_Deserialize[],
 	inbound: PeerSessionInfo_Deserialize | null,
 	recent_ended: PeerSessionInfo_Deserialize[],
-	pending_inbound: PendingInboundInviteInfo_Deserialize | null,
+	pending_inbound: PendingInboundInvite_Deserialize | null,
 	diagnostics: RemoteDiagnosticEvent_Deserialize[],
 	reachability: LocalReachability_Deserialize | null,
 };
@@ -293,7 +270,7 @@ export type ListPeersResponse_Serialize = {
 	outbound: PeerSessionInfo_Serialize[],
 	inbound: PeerSessionInfo_Serialize | null,
 	recent_ended: PeerSessionInfo_Serialize[],
-	pending_inbound: PendingInboundInviteInfo_Serialize | null,
+	pending_inbound: PendingInboundInvite_Serialize | null,
 	diagnostics: RemoteDiagnosticEvent_Serialize[],
 	reachability: LocalReachability_Serialize | null,
 };
@@ -395,9 +372,9 @@ export type PeerSessionInfo_Serialize = {
 /**  Lifecycle states of a peer-to-peer remote assistance session. */
 export type PeerState = "pending" | "connecting" | "connected" | "paused" | "offline" | "closing" | "ended";
 
-export type PendingInboundInviteInfo = PendingInboundInviteInfo_Serialize | PendingInboundInviteInfo_Deserialize;
+export type PendingInboundInvite = PendingInboundInvite_Serialize | PendingInboundInvite_Deserialize;
 
-export type PendingInboundInviteInfo_Deserialize = {
+export type PendingInboundInvite_Deserialize = {
 	peer_id: string,
 	initiator_name: string,
 	initiator_flint_version: string,
@@ -409,7 +386,7 @@ export type PendingInboundInviteInfo_Deserialize = {
 	inspected_at: string,
 };
 
-export type PendingInboundInviteInfo_Serialize = {
+export type PendingInboundInvite_Serialize = {
 	peer_id: string,
 	initiator_name: string,
 	initiator_flint_version: string,

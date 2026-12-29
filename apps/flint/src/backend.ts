@@ -19,7 +19,6 @@ export type {
   ExecutionStatus,
   ExecutionView,
   Failure,
-  InspectRemoteInviteResponse_Serialize as InspectRemoteInviteResponse,
   ListPeersResponse_Serialize as PeersState,
   LocalReachability_Serialize as LocalReachability,
   NetworkAddress_Serialize as NetworkAddress,
@@ -27,7 +26,7 @@ export type {
   NodeInfo_Serialize as NodeInfo,
   PeerSessionInfo_Serialize as PeerSession,
   PeerState,
-  PendingInboundInviteInfo_Serialize as PendingInboundInvite,
+  PendingInboundInvite_Serialize as PendingInboundInvite,
   PingResponse_Serialize as BackendStatus,
   RemoteActivityEntry,
   RemoteDiagnosticEvent_Serialize as RemoteDiagnosticEvent,
@@ -135,13 +134,12 @@ export function cancelPendingInbound() {
   return withFailure(commands.cancelPendingInbound());
 }
 
-export function joinRemoteSession(
-  invite: string,
-  nodeName = "",
-  expectedPeerId: string | null = null,
-  acceptedCapabilities: string[] = [],
-) {
-  return withFailure(commands.joinRemoteSession(invite, nodeName, expectedPeerId, acceptedCapabilities));
+export function approvePendingInbound(peerId: string, nodeName = "") {
+  return withFailure(commands.approvePendingInbound(peerId, nodeName));
+}
+
+export function joinRemoteSession(invite: string, nodeName = "") {
+  return withFailure(commands.joinRemoteSession(invite, nodeName));
 }
 
 export function setInboundAssistPaused(paused: boolean) {

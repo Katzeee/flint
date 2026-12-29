@@ -5,7 +5,7 @@
 
 use flint_contracts::{
     protocol::{LocalReachability, NetworkAddress, NetworkAddressKind},
-    remote::{MAX_INVITE_ADDRESSES, is_allowed_peer_ip, is_tailscale_ip},
+    remote::{MAX_INVITE_ADDRESSES, classify_ip, is_allowed_peer_ip, is_link_local_ipv6, is_tailscale_ip},
 };
 use std::{
     collections::HashSet,
@@ -62,16 +62,7 @@ pub(crate) fn classify_address(ip: IpAddr, interface: &str, description: &str) -
     {
         return NetworkAddressKind::Virtual;
     }
-    match ip {
-        IpAddr::V4(v4) if v4.is_private() => NetworkAddressKind::Lan,
-        IpAddr::V6(v6) if (v6.segments()[0] & 0xfe00) == 0xfc00 => NetworkAddressKind::Lan,
-        _ => NetworkAddressKind::Unknown,
-    }
-}
-
-/// Classifies an IP address when no local interface metadata is available (e.g. dialing an invite).
-pub(crate) fn classify_ip(ip: IpAddr) -> NetworkAddressKind {
-    classify_address(ip, "", "")
+    classify_ip(ip)
 }
 
 fn is_usable_discovered_ip(ip: IpAddr) -> bool {
@@ -80,7 +71,7 @@ fn is_usable_discovered_ip(ip: IpAddr) -> bool {
     }
     match ip {
         IpAddr::V4(v4) => !v4.is_link_local(),
-        IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) != 0xfe80,
+        IpAddr::V6(v6) => !is_link_local_ipv6(v6),
     }
 }
 
