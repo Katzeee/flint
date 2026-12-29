@@ -79,6 +79,7 @@ async fn heartbeat_connection(
     }
     let (session_id, cancel, superseded) = backend.0.state.lock().unwrap().register(req);
     executions::fail_disconnected(superseded);
+    backend.notify(&[StateTopic::Apps]);
     let result: Result<()> = async {
         wire.send(envelope(request_id, Payload::SessionRegistered(SessionRegistered { session_id: session_id.clone() }))).await?;
         loop {
@@ -145,6 +146,7 @@ async fn execution_connection(
                                     executions::fail_disconnected(orphaned);
                                 }
                             }
+                            backend.notify(&[StateTopic::Apps]);
                         }
                         Some(Payload::Ack(_)) => {}
                         _ => executions::receive(&backend, &req.session_id, message)?,

@@ -76,6 +76,7 @@ async fn stable_instances_share_pids_and_replacement_isolates_old_sessions_and_j
             shell: LocalShell::new(directory.path().into()),
             companions: CompanionSupervisor::default(),
             peers: PeerManager::new().unwrap(),
+            events: StateNotifier::new(),
             shutdown: CancellationToken::new(),
         }));
         let workflow = backend.0.store.create("reload".into(), String::new()).unwrap();
@@ -147,6 +148,7 @@ async fn session_state_controls_execution_ready_and_early_rejection() {
             shell: LocalShell::new(directory.path().into()),
             companions: CompanionSupervisor::default(),
             peers: PeerManager::new().unwrap(),
+            events: StateNotifier::new(),
             shutdown: CancellationToken::new(),
         }));
         let workflow = backend.0.store.create("sessions".into(), String::new()).unwrap();

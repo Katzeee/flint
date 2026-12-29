@@ -1,22 +1,40 @@
-import { commands, events, type ExecutionView, type Failure, type Snapshot_Serialize } from "./generated/bindings.js";
+import {
+  commands,
+  events,
+  type BackendStateChanged,
+  type ExecutionView,
+  type Failure,
+  type Snapshot_Serialize,
+  type TrayActionError,
+} from "./generated/bindings.js";
 
 export type {
+  AddressAttempt_Serialize as AddressAttempt,
   App_Serialize as App,
+  BackendStateChanged,
   CreateRemoteInviteResponse,
   DetachResponse,
+  DialStage,
   ExecuteResponse_Serialize as ExecuteResponse,
   ExecutionStatus,
   ExecutionView,
   Failure,
-  InspectRemoteInviteResponse,
+  InspectRemoteInviteResponse_Serialize as InspectRemoteInviteResponse,
   ListPeersResponse_Serialize as PeersState,
+  LocalReachability_Serialize as LocalReachability,
+  NetworkAddress_Serialize as NetworkAddress,
+  NetworkAddressKind,
   NodeInfo_Serialize as NodeInfo,
   PeerSessionInfo_Serialize as PeerSession,
   PeerState,
-  PingResponse as BackendStatus,
+  PendingInboundInviteInfo_Serialize as PendingInboundInvite,
+  PingResponse_Serialize as BackendStatus,
   RemoteActivityEntry,
+  RemoteDiagnosticEvent_Serialize as RemoteDiagnosticEvent,
   SessionState,
   Snapshot_Serialize as Snapshot,
+  StateTopic,
+  TrayActionError,
   GetAppInfoResponse_Serialize as AppInfo,
   Execution_Serialize as Execution,
   Workflow_Serialize as Workflow,
@@ -113,6 +131,10 @@ export function inspectRemoteInvite(invite: string) {
   return withFailure(commands.inspectRemoteInvite(invite));
 }
 
+export function cancelPendingInbound() {
+  return withFailure(commands.cancelPendingInbound());
+}
+
 export function joinRemoteSession(
   invite: string,
   nodeName = "",
@@ -137,6 +159,16 @@ export function readInboundActivity(limit = 50) {
 // Launching flint while the desktop runs reopens this window instead of starting another desktop.
 export function onDesktopOpened(handler: () => void): () => void {
   const unlisten = events.desktopOpened.listen(handler);
+  return () => void unlisten.then((stop) => stop());
+}
+
+export function onBackendStateChanged(handler: (event: BackendStateChanged) => void): () => void {
+  const unlisten = events.backendStateChanged.listen((event) => handler(event.payload));
+  return () => void unlisten.then((stop) => stop());
+}
+
+export function onTrayActionError(handler: (event: TrayActionError) => void): () => void {
+  const unlisten = events.trayActionError.listen((event) => handler(event.payload));
   return () => void unlisten.then((stop) => stop());
 }
 

@@ -28,6 +28,32 @@ enum PeerState {
   PEER_STATE_ENDED = 6;
 }
 
+// Classification of a network address for reachability visibility and dial priority.
+enum NetworkAddressKind {
+  NETWORK_ADDRESS_KIND_UNKNOWN = 0;
+  NETWORK_ADDRESS_KIND_LAN = 1;
+  NETWORK_ADDRESS_KIND_TAILSCALE = 2;
+  NETWORK_ADDRESS_KIND_VIRTUAL = 3;
+  NETWORK_ADDRESS_KIND_LOOPBACK = 4;
+}
+
+// Stage at which a peer connection attempt completed or failed.
+enum DialStage {
+  DIAL_STAGE_FILTER = 0;
+  DIAL_STAGE_TCP = 1;
+  DIAL_STAGE_TLS = 2;
+  DIAL_STAGE_IDENTITY = 3;
+  DIAL_STAGE_AUTH = 4;
+}
+
+// Topic of a backend state-change notification.
+enum StateTopic {
+  STATE_TOPIC_ALL = 0;
+  STATE_TOPIC_APPS = 1;
+  STATE_TOPIC_PEERS = 2;
+  STATE_TOPIC_WORKFLOWS = 3;
+}
+
 // Codes are stable, nonempty machine-readable identifiers. Unknown codes are preserved.
 // The message is human-readable diagnostic context; callers must not parse it.
 message Failure {

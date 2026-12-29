@@ -272,4 +272,47 @@ impl Application {
         let payload = request_until(endpoint, payload, self.deadline()).await?;
         response(payload).ok_or_else(|| Failure::with_message(FailureCode::InternalError, "invalid backend response"))
     }
+
+    /// Opens a long-lived control stream that pushes `StateChangedEvent` updates whenever backend state changes.
+    pub async fn subscribe_state(&self) -> ApplicationResult<StateSubscription> {
+        let Some(endpoint) = self.control_endpoint().map_err(Failure::from)? else {
+            return Err(Failure::with_message(
+                FailureCode::BackendUnavailable,
+                "backend is not running",
+            ));
+        };
+        let id = Uuid::new_v4().simple().to_string();
+        let connect = async {
+            let socket = TcpStream::connect(endpoint).await?;
+            let mut wire = framed(socket);
+            wire.send(envelope(
+                id.clone(),
+                Payload::SubscribeStateRequest(SubscribeStateRequest {}),
+            ))
+            .await?;
+            Ok::<_, io::Error>(wire)
+        };
+        let wire = tokio::time::timeout_at(self.deadline(), connect)
+            .await
+            .map_err(|_| Failure::with_message(FailureCode::BackendUnavailable, "backend subscribe timed out"))?
+            .map_err(|err| Failure::caused_by(FailureCode::BackendUnavailable, &err))?;
+        Ok(StateSubscription { wire })
+    }
+}
+
+pub struct StateSubscription {
+    wire: flint_contracts::protocol::framing::Wire<TcpStream>,
+}
+
+impl StateSubscription {
+    pub async fn next(&mut self) -> Option<StateChangedEvent> {
+        loop {
+            let env = read_envelope(&mut self.wire).await.ok()?;
+            match env.payload {
+                Some(Payload::StateChangedEvent(event)) => return Some(event),
+                Some(Payload::Failure(_)) | None => return None,
+                _ => continue,
+            }
+        }
+    }
 }

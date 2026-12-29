@@ -7,11 +7,13 @@
 use anyhow::{Context, Result};
 use flint_contracts::remote::{constant_time_eq, sha256_base64url};
 use rustls::{
-    ClientConfig, DigitallySignedStruct, Error as TlsError, ServerConfig, SignatureScheme,
+    CertificateError, ClientConfig, DigitallySignedStruct, Error as TlsError, OtherError, ServerConfig,
+    SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     crypto::CryptoProvider,
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime},
 };
+use std::fmt;
 
 // `ring` builds on Windows MSVC without external CMake/NASM toolchains; scoped allow for
 // rustls 0.23's post-quantum deprecation notice.
@@ -87,6 +89,25 @@ pub(super) fn server_name() -> ServerName<'static> {
 }
 
 #[derive(Debug)]
+pub(super) struct FingerprintMismatchError {
+    pub(super) expected: String,
+    pub(super) actual: String,
+}
+
+impl fmt::Display for FingerprintMismatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let exp = &self.expected[..self.expected.len().min(12)];
+        let act = &self.actual[..self.actual.len().min(12)];
+        write!(
+            f,
+            "server public-key fingerprint mismatch (expected {exp}…, got {act}…)"
+        )
+    }
+}
+
+impl std::error::Error for FingerprintMismatchError {}
+
+#[derive(Debug)]
 struct PinnedSpkiVerifier {
     expected_fp: String,
 }
@@ -101,10 +122,15 @@ impl ServerCertVerifier for PinnedSpkiVerifier {
         _now: UnixTime,
     ) -> std::result::Result<ServerCertVerified, TlsError> {
         let spki_der = extract_spki_der(end_entity.as_ref())
-            .ok_or_else(|| TlsError::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
+            .ok_or_else(|| TlsError::InvalidCertificate(CertificateError::BadEncoding))?;
         let actual_fp = sha256_base64url(spki_der);
         if !constant_time_eq(actual_fp.as_bytes(), self.expected_fp.as_bytes()) {
-            return Err(TlsError::InvalidCertificate(rustls::CertificateError::UnknownIssuer));
+            return Err(TlsError::InvalidCertificate(CertificateError::Other(OtherError(
+                Arc::new(FingerprintMismatchError {
+                    expected: self.expected_fp.clone(),
+                    actual: actual_fp,
+                }),
+            ))));
         }
         Ok(ServerCertVerified::assertion())
     }

@@ -17,13 +17,14 @@ use crate::store::now as iso_now;
 use chrono::Utc;
 use flint_contracts::{
     protocol::{
-        App, CreateRemoteInviteResponse, ExecutionStatus, Failure, FailureCode, HostExecuteResponse, ListPeersResponse,
-        NodeInfo, PeerGoodbye, PeerSessionInfo, PeerState, RemoteActivityEntry,
+        AddressAttempt, App, CreateRemoteInviteResponse, ExecutionStatus, Failure, FailureCode, HostExecuteResponse,
+        ListPeersResponse, NodeInfo, PeerGoodbye, PeerSessionInfo, PeerState, PendingInboundInviteInfo,
+        RemoteActivityEntry, RemoteDiagnosticEvent, StateTopic,
     },
     remote::{
-        GOODBYE_WRITE_TIMEOUT, HANDSHAKE_TIMEOUT, IDLE_TIMEOUT, INVITE_TTL, InvitePayload, LOCAL_NODE_ID,
-        MAX_INVITE_ADDRESSES, NodeTarget, RECONNECT_WINDOW, default_capabilities, encode_invite, generate_peer_id,
-        generate_secret_256, hash_secret, is_allowed_peer_ip, parse_node_target,
+        GOODBYE_WRITE_TIMEOUT, HANDSHAKE_TIMEOUT, IDLE_TIMEOUT, INVITE_TTL, InvitePayload, LOCAL_NODE_ID, NodeTarget,
+        RECONNECT_WINDOW, default_capabilities, encode_invite, generate_peer_id, generate_secret_256, hash_secret,
+        parse_node_target,
     },
 };
 use std::{
@@ -42,6 +43,7 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_RECENT_ENDED: usize = 20;
 const MAX_ACTIVITY_ENTRIES: usize = 200;
+const MAX_DIAGNOSTIC_ENTRIES: usize = 50;
 pub(super) const PEER_OUTPUT_CHUNK_BYTES: usize = 32 * 1024;
 
 static NEXT_CONN_GEN: AtomicU64 = AtomicU64::new(1);
@@ -177,6 +179,8 @@ pub(super) struct OutboundPeer {
     pub(super) helper_name: Option<String>,
     pub(super) state: PeerState,
     pub(super) invite_secret_hash: Option<[u8; 32]>,
+    pub(super) pending_invite: Option<String>,
+    pub(super) fingerprint: String,
     pub(super) credential_hash: Option<[u8; 32]>,
     pub(super) requested_capabilities: Vec<String>,
     pub(super) negotiated_capabilities: Vec<String>,
@@ -198,6 +202,7 @@ pub(super) struct OutboundPeer {
     pub(super) created_at: String,
     pub(super) expires_at: String,
     pub(super) end_reason: Option<String>,
+    pub(super) last_diagnostic: Option<RemoteDiagnosticEvent>,
 }
 
 impl OutboundPeer {
@@ -247,6 +252,11 @@ impl OutboundPeer {
             last_activity_at: self.activity.last_activity_iso(),
             end_reason: self.end_reason.clone(),
             remote_address: self.remote_address.clone(),
+            invite: (self.state == PeerState::Pending)
+                .then(|| self.pending_invite.clone())
+                .flatten(),
+            fingerprint: (!self.fingerprint.is_empty()).then(|| self.fingerprint.clone()),
+            last_diagnostic: self.last_diagnostic.clone().map(Box::new),
         }
     }
 
@@ -289,6 +299,7 @@ pub(super) struct InboundAssist {
     pub(super) created_at: String,
     pub(super) end_reason: Option<String>,
     pub(super) cleanup_pending: bool,
+    pub(super) last_diagnostic: Option<RemoteDiagnosticEvent>,
 }
 
 impl InboundAssist {
@@ -305,6 +316,40 @@ impl InboundAssist {
             last_activity_at: self.activity.last_activity_iso(),
             end_reason: self.end_reason.clone(),
             remote_address: self.remote_addr.map(|a| a.to_string()),
+            invite: None,
+            fingerprint: (!self.fingerprint.is_empty()).then(|| self.fingerprint.clone()),
+            last_diagnostic: self.last_diagnostic.clone().map(Box::new),
+        }
+    }
+}
+
+/// Helper-side inspected invite awaiting explicit approval in CLI or GUI.
+#[derive(Clone)]
+pub(super) struct PendingInboundInvite {
+    pub(super) invite_uri: String,
+    pub(super) peer_id: String,
+    pub(super) initiator_name: String,
+    pub(super) initiator_flint_version: String,
+    pub(super) expires_at: String,
+    pub(super) capabilities: Vec<String>,
+    pub(super) selected_address: String,
+    pub(super) fingerprint: String,
+    pub(super) attempts: Vec<AddressAttempt>,
+    pub(super) inspected_at: String,
+}
+
+impl PendingInboundInvite {
+    pub(super) fn to_info(&self) -> PendingInboundInviteInfo {
+        PendingInboundInviteInfo {
+            peer_id: self.peer_id.clone(),
+            initiator_name: self.initiator_name.clone(),
+            initiator_flint_version: self.initiator_flint_version.clone(),
+            expires_at: self.expires_at.clone(),
+            capabilities: self.capabilities.clone(),
+            selected_address: self.selected_address.clone(),
+            fingerprint: self.fingerprint.clone(),
+            attempts: self.attempts.clone(),
+            inspected_at: self.inspected_at.clone(),
         }
     }
 }
@@ -313,8 +358,10 @@ impl InboundAssist {
 pub(super) struct PeerStateStore {
     pub(super) outbound: HashMap<String, OutboundPeer>,
     pub(super) inbound: Option<InboundAssist>,
+    pub(super) pending_inbound: Option<PendingInboundInvite>,
     pub(super) recent_ended: VecDeque<PeerSessionInfo>,
     pub(super) inbound_activity: VecDeque<RemoteActivityEntry>,
+    pub(super) recent_diagnostics: VecDeque<RemoteDiagnosticEvent>,
 }
 
 impl PeerStateStore {
@@ -323,6 +370,29 @@ impl PeerStateStore {
         while self.recent_ended.len() > MAX_RECENT_ENDED {
             self.recent_ended.pop_back();
         }
+    }
+
+    pub(super) fn record_diagnostic(&mut self, event: RemoteDiagnosticEvent) {
+        if let Some(peer_id) = event.peer_id.as_deref().filter(|id| !id.is_empty()) {
+            if let Some(peer) = self.outbound.get_mut(peer_id) {
+                peer.last_diagnostic = Some(event.clone());
+            }
+            if let Some(inbound) = self.inbound.as_mut().filter(|i| i.peer_id == peer_id) {
+                inbound.last_diagnostic = Some(event.clone());
+            }
+        }
+        self.recent_diagnostics.push_front(event);
+        while self.recent_diagnostics.len() > MAX_DIAGNOSTIC_ENTRIES {
+            self.recent_diagnostics.pop_back();
+        }
+    }
+
+    pub(super) fn set_pending_inbound(&mut self, pending: PendingInboundInvite) {
+        self.pending_inbound = Some(pending);
+    }
+
+    pub(super) fn clear_pending_inbound(&mut self) -> bool {
+        self.pending_inbound.take().is_some()
     }
 
     pub(super) fn record_activity(
@@ -376,6 +446,7 @@ impl PeerStateStore {
             created_at: iso_now(),
             end_reason: None,
             cleanup_pending: false,
+            last_diagnostic: None,
         });
         Ok(slot_id)
     }
@@ -401,6 +472,9 @@ impl PeerStateStore {
         inbound.credential = Some(credential);
         inbound.negotiated_capabilities = negotiated_capabilities;
         inbound.allow_reconnect = true;
+        if self.pending_inbound.as_ref().is_some_and(|p| p.peer_id == peer_id) {
+            self.pending_inbound = None;
+        }
         self.record_activity(
             "session",
             &peer_id,
@@ -646,23 +720,13 @@ impl PeerManager {
         } else {
             name.trim().to_string()
         };
-        let status = backend.status();
-        let port = status.bridge_port;
-        let mut addresses: Vec<String> = status
-            .bridge_addresses
-            .into_iter()
-            .filter_map(|net| {
-                let ip: IpAddr = net.address.parse().ok()?;
-                is_allowed_peer_ip(ip).then(|| format!("{ip}:{port}"))
-            })
-            .take(MAX_INVITE_ADDRESSES)
-            .collect();
-        addresses.sort();
-        addresses.dedup();
+        let reachability = network::local_reachability(backend.0.bound_bridge);
+        let port = backend.0.bound_bridge.port();
+        let addresses = network::select_invite_addresses(&reachability.addresses, port);
         if addresses.is_empty() {
             return Err(Failure::with_message(
                 FailureCode::CommandFailed,
-                "no private LAN address available to advertise for remote assistance",
+                "no private LAN or Tailscale address available to advertise for remote assistance",
             ));
         }
 
@@ -691,6 +755,8 @@ impl PeerManager {
             helper_name: None,
             state: PeerState::Pending,
             invite_secret_hash: Some(secret_hash),
+            pending_invite: Some(invite.clone()),
+            fingerprint: fp.clone(),
             credential_hash: None,
             requested_capabilities,
             negotiated_capabilities: Vec::new(),
@@ -710,8 +776,10 @@ impl PeerManager {
             created_at,
             expires_at: expires_at.clone(),
             end_reason: None,
+            last_diagnostic: None,
         };
         self.store.lock().unwrap().outbound.insert(peer_id.clone(), peer);
+        backend.notify(&[StateTopic::Peers]);
 
         Ok(CreateRemoteInviteResponse {
             peer_id,
@@ -750,7 +818,7 @@ impl PeerManager {
         nodes
     }
 
-    pub(super) fn list_peers(&self) -> ListPeersResponse {
+    pub(super) fn list_peers(&self, backend: &BackendHandle) -> ListPeersResponse {
         let store = self.store.lock().unwrap();
         let mut outbound: Vec<_> = store.outbound.values().map(OutboundPeer::to_info).collect();
         outbound.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.peer_id.cmp(&b.peer_id)));
@@ -758,7 +826,23 @@ impl PeerManager {
             outbound,
             inbound: store.inbound.as_ref().map(InboundAssist::to_info),
             recent_ended: store.recent_ended.iter().cloned().collect(),
+            pending_inbound: store.pending_inbound.as_ref().map(PendingInboundInvite::to_info),
+            diagnostics: store.recent_diagnostics.iter().cloned().collect(),
+            reachability: Some(network::local_reachability(backend.0.bound_bridge)),
         }
+    }
+
+    pub(super) fn cancel_pending_inbound(&self, backend: &BackendHandle) -> bool {
+        let cancelled = self.store.lock().unwrap().clear_pending_inbound();
+        if cancelled {
+            backend.notify(&[StateTopic::Peers]);
+        }
+        cancelled
+    }
+
+    pub(super) fn record_diagnostic(&self, backend: &BackendHandle, event: RemoteDiagnosticEvent) {
+        self.store.lock().unwrap().record_diagnostic(event);
+        backend.notify(&[StateTopic::Peers]);
     }
 
     pub(super) fn inbound_activity(&self, limit: u32) -> Vec<RemoteActivityEntry> {
@@ -835,6 +919,7 @@ impl PeerManager {
     /// Step 2 (async): best-effort Goodbye (1s) -> close TCP -> record Ended.
     pub(super) async fn close_outbound_peer(
         &self,
+        backend: &BackendHandle,
         peer_id: &str,
         reason: &str,
     ) -> std::result::Result<PeerSessionInfo, Failure> {
@@ -849,6 +934,7 @@ impl PeerManager {
             // Step 1: synchronously revoke credentials & disallow reconnect before any I/O.
             peer.state = PeerState::Closing;
             peer.invite_secret_hash = None;
+            peer.pending_invite = None;
             peer.credential_hash = None;
             peer.allow_reconnect = false;
             peer.conn_gen = next_conn_gen();
@@ -862,6 +948,7 @@ impl PeerManager {
             store.record_ended(info.clone());
             (info, channel, pending, waiters)
         };
+        backend.notify(&[StateTopic::Peers, StateTopic::Apps]);
 
         // Fail pending RPCs / executions with ExecutionDisconnected / PeerOffline.
         for req in pending {
@@ -931,6 +1018,7 @@ impl PeerManager {
             store.record_activity("session", &peer_id, "closing", format!("ended: {reason}"));
             (slot_id, peer_id, channel, shutdown)
         };
+        backend.notify(&[StateTopic::Peers]);
 
         // Step 2: best-effort Goodbye, stop maintainer loop, terminate remote-owned Shell Job Objects.
         if let Some(ch) = channel {
@@ -948,6 +1036,8 @@ impl PeerManager {
             inbound.cleanup_pending = false;
             let info = inbound.to_info();
             store.record_ended(info.clone());
+            drop(store);
+            backend.notify(&[StateTopic::Peers]);
             return Ok(info);
         }
         if let Some(inbound) = store.inbound.as_ref().filter(|i| i.slot_id == slot_id) {
@@ -1022,33 +1112,40 @@ impl PeerManager {
         }
 
         for (peer_id, conn_gen) in outbound_to_offline {
-            self.mark_outbound_offline(&peer_id, conn_gen);
+            self.mark_outbound_offline(backend, &peer_id, conn_gen);
         }
         for (peer_id, reason) in outbound_to_close {
-            let _ = self.close_outbound_peer(&peer_id, reason).await;
+            let _ = self.close_outbound_peer(backend, &peer_id, reason).await;
         }
         if let Some((slot_id, reason)) = inbound_to_close {
             let _ = self.close_inbound_assist_slot(backend, Some(slot_id), reason).await;
         }
         if let Some((slot_id, peer_id)) = retry_inbound_cleanup {
             if backend.0.shell.terminate_owner(&peer_id).is_ok() {
-                let mut store = self.store.lock().unwrap();
-                if store
-                    .inbound
-                    .as_ref()
-                    .is_some_and(|i| i.slot_id == slot_id && i.state == PeerState::Closing)
+                let mut transitioned = false;
                 {
-                    let mut inbound = store.inbound.take().unwrap();
-                    inbound.state = PeerState::Ended;
-                    inbound.cleanup_pending = false;
-                    let info = inbound.to_info();
-                    store.record_ended(info);
+                    let mut store = self.store.lock().unwrap();
+                    if store
+                        .inbound
+                        .as_ref()
+                        .is_some_and(|i| i.slot_id == slot_id && i.state == PeerState::Closing)
+                    {
+                        let mut inbound = store.inbound.take().unwrap();
+                        inbound.state = PeerState::Ended;
+                        inbound.cleanup_pending = false;
+                        let info = inbound.to_info();
+                        store.record_ended(info);
+                        transitioned = true;
+                    }
+                }
+                if transitioned {
+                    backend.notify(&[StateTopic::Peers]);
                 }
             }
         }
     }
 
-    pub(super) fn mark_outbound_offline(&self, peer_id: &str, expected_gen: u64) {
+    pub(super) fn mark_outbound_offline(&self, backend: &BackendHandle, peer_id: &str, expected_gen: u64) {
         let (channel, pending) = {
             let mut store = self.store.lock().unwrap();
             let Some(peer) = store.outbound.get_mut(peer_id) else {
@@ -1067,6 +1164,7 @@ impl PeerManager {
             // Keep routes across transient Offline so reconnect resumes immediately without re-listing.
             (channel, pending)
         };
+        backend.notify(&[StateTopic::Peers, StateTopic::Apps]);
         if let Some(ch) = channel {
             ch.cancel.cancel();
         }
@@ -1078,7 +1176,7 @@ impl PeerManager {
     pub(super) async fn shutdown_all(&self, backend: &BackendHandle) {
         let outbound_ids: Vec<String> = self.store.lock().unwrap().outbound.keys().cloned().collect();
         for id in outbound_ids {
-            let _ = self.close_outbound_peer(&id, "backend_stopping").await;
+            let _ = self.close_outbound_peer(backend, &id, "backend_stopping").await;
         }
         if self.store.lock().unwrap().inbound.is_some() {
             let _ = self.close_inbound_assist(backend, "backend_stopping").await;

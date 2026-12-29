@@ -20,7 +20,9 @@ import { useEffect, useRef, useState } from "react";
 import { Applications } from "./applications.js";
 import {
   activateTitleBar,
+  onBackendStateChanged,
   onDesktopOpened,
+  onTrayActionError,
   readPeers,
   readSnapshot,
   startBackend,
@@ -44,7 +46,9 @@ function savedAppearance(): CairnAppearance {
 
 export function App() {
   const route = useRoute();
-  const snapshot = useResource("snapshot", readSnapshot, 1500);
+  const [topicVersions, setTopicVersions] = useState({ apps: 0, peers: 0, workflows: 0 });
+  const [trayError, setTrayError] = useState("");
+  const snapshot = useResource("snapshot", readSnapshot, 0, topicVersions.apps);
   const [appearance, setAppearance] = useState(savedAppearance);
   const [preferenceError, setPreferenceError] = useState("");
   const [chrome, setChrome] = useState(false);
@@ -68,10 +72,32 @@ export function App() {
     backendPending.current = pending;
     return pending;
   };
-  // Opening or reopening the desktop establishes a backend; status polling only observes it.
+  // Opening or reopening the desktop establishes a backend; updates flow from backend state events.
   useEffect(() => {
     void changeBackend("start");
-    return onDesktopOpened(() => void changeBackend("start"));
+    const stopOpened = onDesktopOpened(() => void changeBackend("start"));
+    const stopState = onBackendStateChanged((event) => {
+      const topics = event.topics;
+      const all = !event.running || topics.length === 0 || topics.includes("all");
+      setTopicVersions((current) => ({
+        apps: all || topics.includes("apps") ? current.apps + 1 : current.apps,
+        peers: all || topics.includes("peers") ? current.peers + 1 : current.peers,
+        workflows: all || topics.includes("workflows") ? current.workflows + 1 : current.workflows,
+      }));
+    });
+    const stopTrayError = onTrayActionError((event) => {
+      setTrayError(`${event.action}: ${event.message}`);
+    });
+    const handleFocus = () => {
+      setTopicVersions((current) => ({ ...current, apps: current.apps + 1 }));
+    };
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      stopOpened();
+      stopState();
+      stopTrayError();
+      window.removeEventListener("focus", handleFocus);
+    };
   }, []);
   useEffect(() => {
     let active = true;
@@ -96,9 +122,11 @@ export function App() {
   };
   const ready = snapshot.data?.backend?.ready === true && !snapshot.error;
   const bridgePort = ready ? snapshot.data?.backend?.bridge_port : undefined;
-  const peers = useResource(ready ? "peers" : null, readPeers, 2500);
+  const peers = useResource(ready ? "peers" : null, readPeers, 0, topicVersions.peers);
   const activeRemoteCount =
-    (peers.data?.inbound ? 1 : 0) + (peers.data?.outbound.filter((p) => p.state !== "ended").length ?? 0);
+    (peers.data?.inbound ? 1 : 0) +
+    (peers.data?.pending_inbound ? 1 : 0) +
+    (peers.data?.outbound.filter((p) => p.state !== "ended").length ?? 0);
   const inboundAssist = peers.data?.inbound ?? null;
   const assistLabel = inboundAssist
     ? inboundAssist.state === "paused"
@@ -210,14 +238,29 @@ export function App() {
               snapshot={snapshot.data}
               loading={snapshot.loading}
               refresh={snapshot.reload}
+              workflowsVersion={topicVersions.workflows}
               onAttached={showAttached}
             />
           ) : null}
           {!unavailable && route.page === "workflows" ? (
-            <Workflows selectedId={route.id} executionId={route.execution} apps={apps} />
+            <Workflows
+              selectedId={route.id}
+              executionId={route.execution}
+              apps={apps}
+              refreshVersion={topicVersions.workflows}
+            />
           ) : null}
           {!unavailable && route.page === "remote" ? (
-            <Remote peers={peers.data} loading={peers.loading} error={peers.error} refresh={peers.reload} />
+            <Remote
+              peers={peers.data}
+              loading={peers.loading}
+              error={peers.error || trayError}
+              peersVersion={topicVersions.peers}
+              refresh={() => {
+                setTrayError("");
+                peers.reload();
+              }}
+            />
           ) : null}
           {route.page === "settings" ? (
             <Settings

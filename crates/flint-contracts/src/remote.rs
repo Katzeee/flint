@@ -8,6 +8,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     time::Duration,
 };
+use thiserror::Error;
 
 pub const LOCAL_NODE_ID: &str = "local";
 
@@ -80,37 +81,65 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     !a.is_empty() && a.len() == b.len() && a.iter().zip(b.iter()).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
+#[derive(Debug, Error)]
+pub enum PeerAddressError {
+    #[error("invalid remote peer address {raw:?}: {source}")]
+    InvalidFormat {
+        raw: String,
+        #[source]
+        source: std::net::AddrParseError,
+    },
+    #[error("remote peer port must be non-zero in {raw:?}")]
+    ZeroPort { raw: String },
+    #[error("remote peer address {ip} is outside allowed private or Tailscale network ranges")]
+    PolicyBlocked { ip: IpAddr },
+}
+
+pub fn is_tailscale_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            // CGNAT / Tailscale shared address space 100.64.0.0/10
+            octets[0] == 100 && (octets[1] & 0b1100_0000) == 64
+        }
+        IpAddr::V6(v6) => {
+            // Tailscale ULA prefix fd7a:115c:a1e0::/48
+            let s = v6.segments();
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+        }
+    }
+}
+
 pub fn is_allowed_peer_ip(ip: IpAddr) -> bool {
     if cfg!(any(feature = "test-runtime", test)) && ip.is_loopback() {
         return true;
     }
     match ip {
-        IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            v4.is_private()
-                || v4.is_link_local()
-                // CGNAT / Tailscale-style shared address space 100.64.0.0/10
-                || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
-        }
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || is_tailscale_ip(ip),
         IpAddr::V6(v6) => {
             let seg0 = v6.segments()[0];
-            // Unique local (fc00::/7) or link-local (fe80::/10)
+            // Unique local (fc00::/7, including Tailscale IPv6) or link-local (fe80::/10)
             (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
         }
     }
 }
 
-pub fn parse_allowed_peer_addr(raw: &str) -> Result<SocketAddr> {
-    let addr: SocketAddr = raw
-        .parse()
-        .with_context(|| format!("invalid remote peer address {raw:?}"))?;
-    anyhow::ensure!(addr.port() != 0, "remote peer port must be non-zero");
-    anyhow::ensure!(
-        is_allowed_peer_ip(addr.ip()),
-        "remote peer address {} is outside allowed private LAN ranges",
-        addr.ip()
-    );
+pub fn parse_peer_addr_checked(raw: &str) -> std::result::Result<SocketAddr, PeerAddressError> {
+    let addr: SocketAddr = raw.parse().map_err(|source| PeerAddressError::InvalidFormat {
+        raw: raw.to_string(),
+        source,
+    })?;
+    if addr.port() == 0 {
+        return Err(PeerAddressError::ZeroPort { raw: raw.to_string() });
+    }
+    if !is_allowed_peer_ip(addr.ip()) {
+        return Err(PeerAddressError::PolicyBlocked { ip: addr.ip() });
+    }
     Ok(addr)
+}
+
+pub fn parse_allowed_peer_addr(raw: &str) -> Result<SocketAddr> {
+    Ok(parse_peer_addr_checked(raw)?)
 }
 
 pub fn encode_invite(payload: &InvitePayload) -> Result<String> {
@@ -119,7 +148,16 @@ pub fn encode_invite(payload: &InvitePayload) -> Result<String> {
     Ok(format!("{INVITE_URI_PREFIX}{}", URL_SAFE_NO_PAD.encode(json)))
 }
 
-pub fn decode_invite(raw: &str) -> Result<InvitePayload> {
+#[cfg(any(feature = "test-runtime", test))]
+pub fn encode_invite_unfiltered(payload: &InvitePayload) -> Result<String> {
+    validate_invite_envelope(payload)?;
+    let json = serde_json::to_vec(payload)?;
+    Ok(format!("{INVITE_URI_PREFIX}{}", URL_SAFE_NO_PAD.encode(json)))
+}
+
+/// Decodes and checks structural invite validity (version, address count, fingerprint, secret)
+/// without filtering individual addresses, allowing dialers to report per-address policy errors.
+pub fn decode_invite_envelope(raw: &str) -> Result<InvitePayload> {
     let trimmed = raw.trim();
     let encoded = trimmed
         .strip_prefix(INVITE_URI_PREFIX)
@@ -128,19 +166,22 @@ pub fn decode_invite(raw: &str) -> Result<InvitePayload> {
         .decode(encoded)
         .context("invite payload is not valid base64url")?;
     let payload: InvitePayload = serde_json::from_slice(&bytes).context("invite payload is not valid JSON")?;
-    validate_invite(&payload)?;
+    validate_invite_envelope(&payload)?;
     Ok(payload)
 }
 
-pub fn validate_invite(payload: &InvitePayload) -> Result<()> {
+pub fn decode_invite(raw: &str) -> Result<InvitePayload> {
+    let payload = decode_invite_envelope(raw)?;
+    validate_invite_addresses(&payload)?;
+    Ok(payload)
+}
+
+fn validate_invite_envelope(payload: &InvitePayload) -> Result<()> {
     anyhow::ensure!(payload.v == 1, "unsupported invite version {}", payload.v);
     anyhow::ensure!(
         !payload.addrs.is_empty() && payload.addrs.len() <= MAX_INVITE_ADDRESSES,
         "invite must contain between 1 and {MAX_INVITE_ADDRESSES} candidate addresses"
     );
-    for raw in &payload.addrs {
-        parse_allowed_peer_addr(raw)?;
-    }
     let fp_bytes = URL_SAFE_NO_PAD
         .decode(&payload.fp)
         .context("invite fingerprint is not valid base64url")?;
@@ -153,6 +194,18 @@ pub fn validate_invite(payload: &InvitePayload) -> Result<()> {
         .context("invite secret is not valid base64url")?;
     anyhow::ensure!(secret_bytes.len() >= 32, "invite secret must be at least 256 bits");
     Ok(())
+}
+
+fn validate_invite_addresses(payload: &InvitePayload) -> Result<()> {
+    for raw in &payload.addrs {
+        parse_allowed_peer_addr(raw)?;
+    }
+    Ok(())
+}
+
+pub fn validate_invite(payload: &InvitePayload) -> Result<()> {
+    validate_invite_envelope(payload)?;
+    validate_invite_addresses(payload)
 }
 
 pub fn redact_invite(_raw: &str) -> &'static str {

@@ -119,6 +119,9 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
         .enum_attribute("SessionState", "#[serde(rename_all = \"snake_case\")]")
         .enum_attribute("ExecutionView", "#[serde(rename_all = \"snake_case\")]")
         .enum_attribute("PeerState", "#[serde(rename_all = \"snake_case\")]")
+        .enum_attribute("NetworkAddressKind", "#[serde(rename_all = \"snake_case\")]")
+        .enum_attribute("DialStage", "#[serde(rename_all = \"snake_case\")]")
+        .enum_attribute("StateTopic", "#[serde(rename_all = \"snake_case\")]")
         .enum_attribute("GetAppInfoResponse.preview", "#[serde(rename_all = \"snake_case\")]")
         .field_attribute(
             "GetAppInfoResponse.preview.png",
@@ -152,6 +155,25 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
             .field_attribute(
                 peer_state,
                 "#[serde(with = \"serde_with::As::<serde_with::TryFromInto<PeerState>>\")]",
+            );
+    }
+    for kind in ["NetworkAddress.kind", "AddressAttempt.kind"] {
+        config
+            .field_attribute(
+                kind,
+                "#[cfg_attr(feature = \"typescript\", specta(type = NetworkAddressKind))]",
+            )
+            .field_attribute(
+                kind,
+                "#[serde(with = \"serde_with::As::<serde_with::TryFromInto<NetworkAddressKind>>\")]",
+            );
+    }
+    for stage in ["AddressAttempt.stage", "RemoteDiagnosticEvent.stage"] {
+        config
+            .field_attribute(stage, "#[cfg_attr(feature = \"typescript\", specta(type = DialStage))]")
+            .field_attribute(
+                stage,
+                "#[serde(with = \"serde_with::As::<serde_with::TryFromInto<DialStage>>\")]",
             );
     }
     for session_state in [
@@ -188,6 +210,14 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
         "PeerSessionInfo.last_activity_at",
         "PeerSessionInfo.end_reason",
         "PeerSessionInfo.remote_address",
+        "PeerSessionInfo.invite",
+        "PeerSessionInfo.fingerprint",
+        "PeerSessionInfo.last_diagnostic",
+        "AddressAttempt.error_code",
+        "AddressAttempt.error_message",
+        "RemoteDiagnosticEvent.peer_id",
+        "RemoteDiagnosticEvent.remote_address",
+        "RemoteDiagnosticEvent.error_code",
         "NodeInfo.connected_at",
         "NodeInfo.last_activity_at",
     ] {
@@ -200,6 +230,9 @@ fn generate_protocol(root: &Path, temporary: &Path, check: bool) -> Result<()> {
     for defaulted in ["App.node_id", "App.node_name"] {
         config.field_attribute(defaulted, "#[serde(default)]");
     }
+    config
+        .boxed(".flint_protocol.v1.PeerSessionInfo.last_diagnostic")
+        .boxed(".flint_protocol.v1.Envelope.payload.list_peers_response");
     config
         .out_dir(&generated)
         .compile_protos(&[protocol.join("flint_protocol/v1/envelope.proto")], &[protocol])?;

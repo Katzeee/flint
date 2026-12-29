@@ -40,7 +40,7 @@ impl Application {
         self.query(
             Payload::ListPeersRequest(ListPeersRequest {}),
             |response| match response {
-                Payload::ListPeersResponse(response) => Some(response),
+                Payload::ListPeersResponse(response) => Some(*response),
                 _ => None,
             },
         )
@@ -63,6 +63,17 @@ impl Application {
             Payload::InspectRemoteInviteRequest(InspectRemoteInviteRequest { invite }),
             |response| match response {
                 Payload::InspectRemoteInviteResponse(response) => Some(response),
+                _ => None,
+            },
+        )
+        .await
+    }
+
+    pub async fn cancel_pending_inbound(&self) -> Result<bool> {
+        self.query(
+            Payload::CancelPendingInboundRequest(CancelPendingInboundRequest {}),
+            |response| match response {
+                Payload::CancelPendingInboundResponse(response) => Some(response.cancelled),
                 _ => None,
             },
         )

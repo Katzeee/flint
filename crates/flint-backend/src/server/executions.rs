@@ -56,6 +56,7 @@ impl ExecutionOutputSink {
                     entry.stdout += &update.stdout_delta;
                     entry.stderr += &update.stderr_delta;
                 });
+                backend.notify(&[StateTopic::Workflows]);
             }
             Self::Peer { tx } => {
                 let _ = tx.send(PeerExecEvent::Output(update));
@@ -87,6 +88,7 @@ impl ExecutionSink {
             .0
             .store
             .append(workflow_id, instance_id, code.to_string(), name)?;
+        backend.notify(&[StateTopic::Workflows]);
         let (tx, rx) = oneshot::channel();
         let sink = Self::Workflow {
             backend: backend.clone(),
@@ -162,6 +164,7 @@ impl ExecutionSink {
                     },
                 };
                 let _ = result.send(response);
+                backend.notify(&[StateTopic::Workflows]);
             }
             Self::Peer { tx } => {
                 let _ = tx.send(PeerExecEvent::Finish(response));
@@ -315,6 +318,7 @@ pub(super) fn execute(backend: &BackendHandle, req: ExecuteRequest) -> Result<Su
                 entry.finished_at = Some(now());
                 entry.error = Some(failure.clone());
             });
+        backend.notify(&[StateTopic::Workflows]);
         return Err(failure);
     }
     Ok(submitted)

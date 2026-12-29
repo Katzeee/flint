@@ -20,10 +20,16 @@ uuid = { workspace = true, features = ["v4"] }
 chrono.workspace = true
 anyhow.workspace = true
 tempfile.workspace = true
-sysinfo = { workspace = true, features = ["network"] }
+sysinfo = { workspace = true, features = ["system"] }
 rustls.workspace = true
 tokio-rustls.workspace = true
 rcgen.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
+
+[target."cfg(unix)".dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 flint-contracts = { workspace = true, features = ["protocol", "test-runtime"] }

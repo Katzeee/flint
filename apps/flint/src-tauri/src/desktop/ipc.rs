@@ -2,10 +2,26 @@
 use crate::application::{
     App, Application, ApplicationInfo, BackendStopped, CreateRemoteInviteResponse, DetachResponse, ExecuteRequest,
     ExecuteResponse, Execution, ExecutionView, Failure, GetAppInfoResponse, InspectRemoteInviteResponse,
-    ListPeersResponse, NodeInfo, PeerSessionInfo, PingResponse, RemoteActivityEntry, Snapshot, Workflow,
+    ListPeersResponse, NodeInfo, PeerSessionInfo, PingResponse, RemoteActivityEntry, Snapshot, StateTopic, Workflow,
     WorkflowSummary,
 };
+use std::sync::Arc;
 use tauri_plugin_decoration::WebviewWindowExt;
+use tokio::sync::Notify;
+
+#[derive(Default)]
+pub(super) struct WatcherNudge(Arc<Notify>);
+
+impl WatcherNudge {
+    pub(super) fn notify(&self) {
+        self.0.notify_one();
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn handle(&self) -> Arc<Notify> {
+        self.0.clone()
+    }
+}
 
 #[derive(serde::Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
@@ -16,6 +32,19 @@ enum TitleBarMode {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
 pub(super) struct DesktopOpened;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
+pub(super) struct BackendStateChanged {
+    pub(super) revision: u64,
+    pub(super) running: bool,
+    pub(super) topics: Vec<StateTopic>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize, specta::Type, tauri_specta::Event)]
+pub(super) struct TrayActionError {
+    pub(super) action: String,
+    pub(super) message: String,
+}
 
 #[tauri::command]
 #[specta::specta]
@@ -137,14 +166,24 @@ async fn bridge_token(state: tauri::State<'_, Application>) -> Result<String, Fa
 
 #[tauri::command]
 #[specta::specta]
-async fn start_backend(state: tauri::State<'_, Application>) -> Result<PingResponse, Failure> {
-    state.start_backend().await
+async fn start_backend(
+    state: tauri::State<'_, Application>,
+    nudge: tauri::State<'_, WatcherNudge>,
+) -> Result<PingResponse, Failure> {
+    let ping = state.start_backend().await?;
+    nudge.notify();
+    Ok(ping)
 }
 
 #[tauri::command]
 #[specta::specta]
-async fn stop_backend(state: tauri::State<'_, Application>) -> Result<BackendStopped, Failure> {
-    state.stop_backend().await
+async fn stop_backend(
+    state: tauri::State<'_, Application>,
+    nudge: tauri::State<'_, WatcherNudge>,
+) -> Result<BackendStopped, Failure> {
+    let stopped = state.stop_backend().await?;
+    nudge.notify();
+    Ok(stopped)
 }
 
 #[tauri::command]
@@ -182,6 +221,12 @@ async fn inspect_remote_invite(
     invite: String,
 ) -> Result<InspectRemoteInviteResponse, Failure> {
     state.inspect_remote_invite(invite).await
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn cancel_pending_inbound(state: tauri::State<'_, Application>) -> Result<bool, Failure> {
+    state.cancel_pending_inbound().await
 }
 
 #[tauri::command]
@@ -245,12 +290,17 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             create_remote_invite,
             revoke_peer,
             inspect_remote_invite,
+            cancel_pending_inbound,
             join_remote_session,
             set_inbound_assist_paused,
             leave_inbound_assist,
             inbound_activity
         ])
-        .events(tauri_specta::collect_events![DesktopOpened])
+        .events(tauri_specta::collect_events![
+            DesktopOpened,
+            BackendStateChanged,
+            TrayActionError
+        ])
         .error_handling(tauri_specta::ErrorHandlingMode::Throw)
         // Workflow counts cross JSON as numbers, matching their Serde representation.
         .dangerously_cast_bigints_to_number()

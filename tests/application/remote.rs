@@ -196,12 +196,128 @@ fn peer_remote_assistance_cli_end_to_end_over_pinned_tls() -> Result<()> {
     let activity = b.call("remote", &["activity", "--limit", "20"], 0)?;
     assert!(!activity["entries"].as_array().unwrap().is_empty());
 
-    // 8. B leaves -> A's outbound peer ends cleanly.
+    // 8. B leaves -> A's outbound peer ends cleanly and appears in recent_ended with end_reason.
     let left = b.call("remote", &["leave"], 0)?;
     assert_eq!(left["state"], "ended");
+    assert_eq!(left["end_reason"], "revoked_by_helper");
     wait_until(Duration::from_secs(5), || {
         let peers = a.call("remote", &["list"], 0)?;
         Ok(peers["outbound"].as_array().unwrap().is_empty())
     })?;
+    let a_peers = a.call("remote", &["list"], 0)?;
+    assert!(
+        a_peers["recent_ended"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["peer_id"] == peer_id && p["end_reason"] == "revoked_by_helper"),
+        "{a_peers}"
+    );
+    Ok(())
+}
+
+#[test]
+fn backend_holds_invites_pending_approvals_reachability_and_diagnostics() -> Result<()> {
+    use flint_contracts::remote::{InvitePayload, encode_invite_unfiltered, generate_secret_256, sha256_base64url};
+
+    let a = App::new();
+    let b = App::new();
+
+    // 1. Multiple CLI invites coexist in backend state with their full URIs and reachability metadata.
+    let inv1 = a.call("remote", &["invite", "--name", "Desk-1"], 0)?;
+    let inv2 = a.call("remote", &["invite", "--name", "Desk-2"], 0)?;
+    let id1 = inv1["peer_id"].as_str().unwrap();
+    let id2 = inv2["peer_id"].as_str().unwrap();
+    let uri1 = inv1["invite"].as_str().unwrap();
+    let uri2 = inv2["invite"].as_str().unwrap();
+
+    let a_list = a.call("remote", &["list"], 0)?;
+    let outbound = a_list["outbound"].as_array().unwrap();
+    assert_eq!(outbound.len(), 2, "{a_list}");
+    assert!(outbound.iter().any(|p| p["peer_id"] == id1 && p["invite"] == uri1));
+    assert!(outbound.iter().any(|p| p["peer_id"] == id2 && p["invite"] == uri2));
+    assert!(a_list["reachability"]["port"].as_u64().unwrap_or(0) > 0, "{a_list}");
+    assert!(
+        !a_list["reachability"]["addresses"].as_array().unwrap().is_empty(),
+        "{a_list}"
+    );
+
+    // 2. Inspect on B stages pending_inbound on backend with per-address attempt diagnostics.
+    let inspected = b.input("remote", &["inspect", "--stdin"], 0, Some(uri1))?;
+    assert_eq!(inspected["peer_id"], id1);
+    assert!(
+        inspected["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|attempt| attempt["ok"] == true),
+        "{inspected}"
+    );
+    let b_staged = b.call("remote", &["list"], 0)?;
+    assert_eq!(b_staged["pending_inbound"]["peer_id"], id1, "{b_staged}");
+
+    // 3. Cancel pending clears it cleanly; re-inspect and approve via `flint remote join --yes` (no invite arg).
+    let cancelled = b.call("remote", &["cancel-pending"], 0)?;
+    assert_eq!(cancelled["cancelled"], true);
+    assert!(b.call("remote", &["list"], 0)?["pending_inbound"].is_null());
+
+    let _ = b.input("remote", &["inspect", "--stdin"], 0, Some(uri1))?;
+    let joined = b.call("remote", &["join", "--name", "Helper-B", "--yes"], 0)?;
+    assert_eq!(joined["state"], "connected");
+    assert_eq!(joined["peer_id"], id1);
+
+    // After pairing, inv1's invite URI is cleared while inv2's remains queryable.
+    let a_after = a.call("remote", &["list"], 0)?;
+    let p1 = a_after["outbound"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["peer_id"] == id1)
+        .unwrap();
+    let p2 = a_after["outbound"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["peer_id"] == id2)
+        .unwrap();
+    assert!(p1.get("invite").is_none(), "{p1}");
+    assert_eq!(p2["invite"], uri2);
+
+    // 4. Failed inspect with wrong fingerprint + disallowed public IP records structured diagnostics on both sides.
+    let a_status = a.call("status", &[], 0)?;
+    let a_port = a_status["bridge_port"].as_u64().unwrap();
+    let bad_uri = encode_invite_unfiltered(&InvitePayload {
+        v: 1,
+        addrs: vec!["8.8.8.8:6321".into(), format!("127.0.0.1:{a_port}")],
+        fp: sha256_base64url(b"mismatched-key"),
+        secret: generate_secret_256()?,
+        hint: Some("BadFP".into()),
+    })?;
+    let failed = b.input("remote", &["inspect", "--stdin"], 1, Some(&bad_uri))?;
+    assert_eq!(failed["error"]["code"], "tls_identity_mismatch", "{failed}");
+
+    let b_after = b.call("remote", &["list"], 0)?;
+    let diag = b_after["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["operation"] == "dial" && d["ok"] == false)
+        .expect("failed dial diagnostic recorded");
+    assert_eq!(diag["error_code"], "tls_identity_mismatch");
+    assert_eq!(diag["attempts"].as_array().unwrap().len(), 2, "{diag}");
+    assert_eq!(diag["attempts"][0]["error_code"], "address_policy_blocked");
+    assert_eq!(diag["attempts"][1]["error_code"], "tls_identity_mismatch");
+
+    // Initiator A also sees the inbound handshake failure in its diagnostics.
+    wait_until(Duration::from_secs(5), || {
+        let peers = a.call("remote", &["list"], 0)?;
+        Ok(peers["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["operation"] == "inbound_handshake" && d["ok"] == false))
+    })?;
+
+    let _ = b.call("remote", &["leave"], 0)?;
     Ok(())
 }

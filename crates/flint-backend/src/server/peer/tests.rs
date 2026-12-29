@@ -38,6 +38,7 @@ impl TestBackend {
             shell,
             companions: CompanionSupervisor::default(),
             peers,
+            events: StateNotifier::new(),
             shutdown: CancellationToken::new(),
         });
         let handle = BackendHandle(shared);
@@ -127,8 +128,8 @@ async fn full_tls_peer_lifecycle_pause_kills_shell_and_resume_restores() {
         .unwrap();
 
     // 1. Inspect twice (must NOT consume invite)
-    let insp1 = helper::inspect_invite(&invite.invite).await.unwrap();
-    let insp2 = helper::inspect_invite(&invite.invite).await.unwrap();
+    let insp1 = helper::inspect_invite(&b.handle, &invite.invite).await.unwrap();
+    let insp2 = helper::inspect_invite(&b.handle, &invite.invite).await.unwrap();
     assert_eq!(insp1.peer_id, invite.peer_id);
     assert_eq!(insp1.peer_id, insp2.peer_id);
     assert_eq!(insp1.initiator_name, "Initiator-A");
@@ -265,7 +266,7 @@ async fn full_tls_peer_lifecycle_pause_kills_shell_and_resume_restores() {
         .unwrap();
     assert_eq!(left.state(), PeerState::Ended);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(a.handle.0.peers.list_peers().outbound.is_empty());
+    assert!(a.handle.0.peers.list_peers(&a.handle).outbound.is_empty());
 
     b.stop().await;
     a.stop().await;
@@ -306,12 +307,12 @@ async fn lost_pair_response_does_not_restore_invite_and_expires_orphan_in_handsh
     drop(wire);
 
     // Attempting to reuse the invite MUST fail (never restored).
-    let reuse = helper::inspect_invite(&invite.invite).await.unwrap_err();
+    let reuse = helper::inspect_invite(&a.handle, &invite.invite).await.unwrap_err();
     assert!(reuse.is(FailureCode::InviteInvalid), "{reuse}");
 
     // Wait past handshake_timeout -> sweep must clean up the orphaned Connecting session.
     tokio::time::sleep(Duration::from_millis(700)).await;
-    let peers = a.handle.0.peers.list_peers();
+    let peers = a.handle.0.peers.list_peers(&a.handle);
     assert!(peers.outbound.is_empty());
     assert_eq!(
         peers.recent_ended.first().and_then(|p| p.end_reason.as_deref()),
@@ -331,7 +332,7 @@ async fn expired_invite_is_rejected_under_lock_before_sweep_and_stale_conn_gen_i
     let a = TestBackend::start(timings).await;
     let invite = a.handle.0.peers.create_invite(&a.handle, "A".into(), None).unwrap();
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let err = helper::inspect_invite(&invite.invite).await.unwrap_err();
+    let err = helper::inspect_invite(&a.handle, &invite.invite).await.unwrap_err();
     assert!(
         err.is(FailureCode::InviteExpired) || err.is(FailureCode::InviteInvalid),
         "{err}"
@@ -365,7 +366,10 @@ async fn expired_invite_is_rejected_under_lock_before_sweep_and_stale_conn_gen_i
         .unwrap()
         .conn_gen;
     // Simulate a delayed Offline callback from an older connection generation.
-    a.handle.0.peers.mark_outbound_offline(&invite.peer_id, current_gen - 1);
+    a.handle
+        .0
+        .peers
+        .mark_outbound_offline(&a.handle, &invite.peer_id, current_gen - 1);
     assert_eq!(
         a.handle
             .0
@@ -415,7 +419,7 @@ async fn missed_goodbye_triggers_immediate_cleanup_on_authenticated_revocation()
     // (well before the 2-minute reconnect window).
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if b.handle.0.peers.list_peers().inbound.is_none() {
+        if b.handle.0.peers.list_peers(&b.handle).inbound.is_none() {
             break;
         }
         assert!(
@@ -424,7 +428,7 @@ async fn missed_goodbye_triggers_immediate_cleanup_on_authenticated_revocation()
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let ended = b.handle.0.peers.list_peers().recent_ended;
+    let ended = b.handle.0.peers.list_peers(&b.handle).recent_ended;
     assert_eq!(
         ended.first().and_then(|p| p.end_reason.as_deref()),
         Some("revoked_by_initiator")
@@ -511,7 +515,7 @@ async fn dual_route_instance_requires_explicit_node_and_never_falls_back_after_r
     a.handle
         .0
         .peers
-        .close_outbound_peer(&invite.peer_id, "revoked_by_initiator")
+        .close_outbound_peer(&a.handle, &invite.peer_id, "revoked_by_initiator")
         .await
         .unwrap();
     let after_revoke = executions::execute(
@@ -752,11 +756,11 @@ async fn pair_succeeded_but_first_connect_failed_releases_helper_slot() {
     )
     .await
     .unwrap_err();
-    assert!(err.is(FailureCode::ConnectionFailed), "{err}");
+    assert!(err.is(FailureCode::ConnectionRefused), "{err}");
     fake_server.await.unwrap();
 
     // B's inbound slot MUST be released so a subsequent valid join succeeds without conflict.
-    assert!(b.handle.0.peers.list_peers().inbound.is_none());
+    assert!(b.handle.0.peers.list_peers(&b.handle).inbound.is_none());
 
     let a = TestBackend::start(PeerTimings::default()).await;
     let valid_invite = a
@@ -827,7 +831,7 @@ async fn idle_timer_starts_at_first_connect_not_invite_creation() {
 
     // After another 700ms (total > 900ms since first connect with no active ops): idle_timeout fires.
     tokio::time::sleep(Duration::from_millis(750)).await;
-    let peers = a.handle.0.peers.list_peers();
+    let peers = a.handle.0.peers.list_peers(&a.handle);
     assert!(peers.outbound.is_empty());
     assert_eq!(
         peers.recent_ended.first().and_then(|p| p.end_reason.as_deref()),
@@ -970,7 +974,7 @@ async fn leave_during_blocked_preflight_aborts_join_without_consuming_invite() {
         assert_eq!(peer.state, PeerState::Pending);
         assert!(peer.invite_secret_hash.is_some());
     }
-    let inspected = helper::inspect_invite(&invite.invite).await.unwrap();
+    let inspected = helper::inspect_invite(&b.handle, &invite.invite).await.unwrap();
     assert_eq!(inspected.peer_id, invite.peer_id);
 
     // B can immediately join another invite cleanly.
@@ -990,4 +994,297 @@ async fn leave_during_blocked_preflight_aborts_join_without_consuming_invite() {
 
     b.stop().await;
     a.stop().await;
+}
+
+#[tokio::test]
+async fn parallel_happy_eyeballs_beats_stalled_first_address_and_records_attempts() {
+    let a = TestBackend::start(PeerTimings::default()).await;
+    let b = TestBackend::start(PeerTimings::default()).await;
+
+    // Candidate 0 accepts TCP and never speaks TLS (simulates a blackholed / stalled virtual bridge).
+    let blackhole = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let blackhole_addr = blackhole.local_addr().unwrap();
+    let _hold = tokio::spawn(async move {
+        let mut sockets = Vec::new();
+        while let Ok((sock, _)) = blackhole.accept().await {
+            sockets.push(sock);
+        }
+    });
+
+    let invite = a.handle.0.peers.create_invite(&a.handle, "A".into(), None).unwrap();
+    let mut decoded = decode_invite(&invite.invite).unwrap();
+    decoded.addrs = vec![blackhole_addr.to_string(), a.bridge_addr.to_string()];
+    let multi_uri = flint_contracts::remote::encode_invite(&decoded).unwrap();
+
+    let started = Instant::now();
+    let inspected = helper::inspect_invite(&b.handle, &multi_uri).await.unwrap();
+    let elapsed = started.elapsed();
+
+    // Must complete well under PEER_PREAUTH_TIMEOUT (10s) thanks to Happy Eyeballs parallel racing.
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "expected parallel race to beat stalled first candidate, took {elapsed:?}"
+    );
+    assert_eq!(inspected.selected_address, a.bridge_addr.to_string());
+    assert!(
+        inspected
+            .attempts
+            .iter()
+            .any(|at| at.ok && at.address == a.bridge_addr.to_string())
+    );
+
+    b.stop().await;
+    a.stop().await;
+}
+
+#[tokio::test]
+async fn structured_diagnostics_capture_refused_tls_mismatch_policy_blocked_and_inbound_failure() {
+    use flint_contracts::{
+        protocol::DialStage,
+        remote::{InvitePayload, encode_invite_unfiltered, generate_secret_256, sha256_base64url},
+    };
+
+    let a = TestBackend::start(PeerTimings::default()).await;
+    let b = TestBackend::start(PeerTimings::default()).await;
+
+    // 1. Allocate a closed port (bind then drop) for ConnectionRefused.
+    let closed_port = {
+        let tmp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        tmp.local_addr().unwrap()
+    };
+
+    // Craft an invite with: public IP (policy blocked) + closed port (refused) + A's real port with wrong fingerprint (identity mismatch).
+    let raw_payload = InvitePayload {
+        v: 1,
+        addrs: vec![
+            "8.8.8.8:6321".into(),
+            closed_port.to_string(),
+            a.bridge_addr.to_string(),
+        ],
+        fp: sha256_base64url(b"wrong-fingerprint"),
+        secret: generate_secret_256().unwrap(),
+        hint: Some("DiagTest".into()),
+    };
+    let uri = encode_invite_unfiltered(&raw_payload).unwrap();
+
+    let err = helper::inspect_invite(&b.handle, &uri).await.unwrap_err();
+    // Highest-signal failure must surface TLS identity mismatch (not masked by other addresses).
+    assert!(err.is(FailureCode::TlsIdentityMismatch), "{err}");
+
+    // Helper diagnostics must retain ALL 3 per-address attempts with exact stages and error codes.
+    let b_peers = b.handle.0.peers.list_peers(&b.handle);
+    let diag = b_peers.diagnostics.first().expect("dial diagnostic recorded");
+    assert_eq!(diag.operation, "dial");
+    assert!(!diag.ok);
+    assert_eq!(diag.attempts.len(), 3, "{diag:?}");
+    assert_eq!(diag.attempts[0].stage(), DialStage::Filter);
+    assert_eq!(diag.attempts[0].error_code.as_deref(), Some("address_policy_blocked"));
+    assert_eq!(diag.attempts[1].stage(), DialStage::Tcp);
+    assert_eq!(diag.attempts[1].error_code.as_deref(), Some("connection_refused"));
+    assert_eq!(diag.attempts[2].stage(), DialStage::Identity);
+    assert_eq!(diag.attempts[2].error_code.as_deref(), Some("tls_identity_mismatch"));
+
+    // Initiator A must ALSO record the inbound TLS fingerprint rejection (not only write to stderr).
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let a_peers = a.handle.0.peers.list_peers(&a.handle);
+            if a_peers
+                .diagnostics
+                .iter()
+                .any(|d| d.operation == "inbound_handshake" && !d.ok)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("initiator must record inbound TLS handshake failure");
+
+    b.stop().await;
+    a.stop().await;
+}
+
+#[tokio::test]
+async fn backend_holds_multiple_pending_invites_and_clears_uri_on_pair_or_revoke() {
+    let a = TestBackend::start(PeerTimings::default()).await;
+    let b = TestBackend::start(PeerTimings::default()).await;
+
+    let inv1 = a.handle.0.peers.create_invite(&a.handle, "First".into(), None).unwrap();
+    let inv2 = a
+        .handle
+        .0
+        .peers
+        .create_invite(&a.handle, "Second".into(), None)
+        .unwrap();
+
+    // Both invites are held in backend state with their full URIs and do not overwrite each other.
+    let list = a.handle.0.peers.list_peers(&a.handle);
+    assert_eq!(list.outbound.len(), 2);
+    let p1 = list.outbound.iter().find(|p| p.peer_id == inv1.peer_id).unwrap();
+    let p2 = list.outbound.iter().find(|p| p.peer_id == inv2.peer_id).unwrap();
+    assert_eq!(p1.invite.as_deref(), Some(inv1.invite.as_str()));
+    assert_eq!(p2.invite.as_deref(), Some(inv2.invite.as_str()));
+
+    // Inspect on B stages pending_inbound on B's backend; joining with empty invite approves it.
+    let inspected = helper::inspect_invite(&b.handle, &inv1.invite).await.unwrap();
+    let b_list = b.handle.0.peers.list_peers(&b.handle);
+    assert_eq!(
+        b_list.pending_inbound.as_ref().map(|p| p.peer_id.as_str()),
+        Some(inspected.peer_id.as_str())
+    );
+
+    let joined = helper::join_session(
+        &b.handle,
+        JoinRemoteSessionRequest {
+            invite: String::new(),
+            node_name: "Helper-B".into(),
+            expected_peer_id: Some(inspected.peer_id.clone()),
+            accepted_capabilities: inspected.capabilities.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(joined.state(), PeerState::Connected);
+    assert!(b.handle.0.peers.list_peers(&b.handle).pending_inbound.is_none());
+
+    // Once paired, inv1's invite URI is cleared from backend state while inv2's remains intact.
+    let after_pair = a.handle.0.peers.list_peers(&a.handle);
+    let p1_after = after_pair.outbound.iter().find(|p| p.peer_id == inv1.peer_id).unwrap();
+    let p2_after = after_pair.outbound.iter().find(|p| p.peer_id == inv2.peer_id).unwrap();
+    assert!(p1_after.invite.is_none());
+    assert_eq!(p2_after.invite.as_deref(), Some(inv2.invite.as_str()));
+
+    // Revoking inv2 clears its invite URI on the ended record too.
+    let revoked = a
+        .handle
+        .0
+        .peers
+        .close_outbound_peer(&a.handle, &inv2.peer_id, "revoked_by_initiator")
+        .await
+        .unwrap();
+    assert!(revoked.invite.is_none());
+    assert_eq!(revoked.end_reason.as_deref(), Some("revoked_by_initiator"));
+
+    b.stop().await;
+    a.stop().await;
+}
+
+#[tokio::test]
+async fn background_reconnect_failure_is_recorded_instead_of_swallowed() {
+    let a = TestBackend::start(PeerTimings::default()).await;
+    let b = TestBackend::start(PeerTimings::default()).await;
+    let invite = a.handle.0.peers.create_invite(&a.handle, "A".into(), None).unwrap();
+    let _ = helper::join_session(
+        &b.handle,
+        JoinRemoteSessionRequest {
+            invite: invite.invite.clone(),
+            node_name: "B".into(),
+            expected_peer_id: None,
+            accepted_capabilities: vec![],
+        },
+    )
+    .await
+    .unwrap();
+
+    // Simulate an abrupt network drop (no Goodbye) and stop A's listener so B enters Offline and reconnects.
+    {
+        let mut store = a.handle.0.peers.store.lock().unwrap();
+        if let Some(peer) = store.outbound.get_mut(&invite.peer_id) {
+            if let Some(ch) = peer.channel.take() {
+                ch.cancel.cancel();
+            }
+        }
+    }
+    a.task.abort();
+    let _ = a.task.await;
+
+    // Wait for B's 1s reconnect attempt to fail with connection_refused and record a diagnostic event.
+    let diag = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let peers = b.handle.0.peers.list_peers(&b.handle);
+            if let Some(d) = peers.diagnostics.iter().find(|d| d.operation == "reconnect" && !d.ok) {
+                return d.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("reconnect failure must be recorded in diagnostics");
+    assert_eq!(diag.error_code.as_deref(), Some("connection_refused"));
+    assert_eq!(diag.stage(), flint_contracts::protocol::DialStage::Tcp);
+
+    b.stop().await;
+}
+
+#[tokio::test]
+async fn state_subscription_pushes_events_on_peer_changes() {
+    use flint_contracts::protocol::{StateTopic, SubscribeStateRequest};
+
+    let dir = tempfile::tempdir().unwrap();
+    let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let control_addr = control.local_addr().unwrap();
+    let bridge = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let bridge_addr = bridge.local_addr().unwrap();
+    let state_dir = StateDir::new(dir.path().to_path_buf());
+    let store = Store::open(state_dir.workflows()).unwrap();
+    let hosts = Arc::new(flint_hosts::HostRegistry::load(&state_dir));
+    let shell = LocalShell::new(state_dir.root().to_path_buf());
+    let peers = PeerManager::with_timings(PeerTimings::default()).unwrap();
+    let handle = BackendHandle(Arc::new(Shared {
+        bound_bridge: bridge_addr,
+        timeout: Duration::from_secs(5),
+        state_dir,
+        hosts,
+        state: Mutex::new(State::default()),
+        store,
+        shell,
+        companions: CompanionSupervisor::default(),
+        peers,
+        events: StateNotifier::new(),
+        shutdown: CancellationToken::new(),
+    }));
+    let h = handle.clone();
+    let server = tokio::spawn(async move {
+        let (sock, _) = control.accept().await.unwrap();
+        let _ = control::connection(h, sock).await;
+    });
+
+    let mut wire = framed(TcpStream::connect(control_addr).await.unwrap());
+    wire.send(envelope(
+        "sub-1".into(),
+        Payload::SubscribeStateRequest(SubscribeStateRequest {}),
+    ))
+    .await
+    .unwrap();
+
+    // Initial sync event
+    let first = tokio::time::timeout(Duration::from_secs(2), read_envelope(&mut wire))
+        .await
+        .unwrap()
+        .unwrap();
+    let first_rev = match first.payload.unwrap() {
+        Payload::StateChangedEvent(ev) => {
+            assert!(ev.topics.contains(&(StateTopic::All as i32)));
+            ev.revision
+        }
+        other => panic!("expected StateChangedEvent, got {other:?}"),
+    };
+
+    // Mutating peer state pushes a Peers event with a strictly higher revision.
+    let _ = handle.0.peers.create_invite(&handle, "SubTest".into(), None).unwrap();
+    let next = tokio::time::timeout(Duration::from_secs(2), read_envelope(&mut wire))
+        .await
+        .unwrap()
+        .unwrap();
+    match next.payload.unwrap() {
+        Payload::StateChangedEvent(ev) => {
+            assert!(ev.revision > first_rev);
+            assert!(ev.topics.contains(&(StateTopic::Peers as i32)));
+        }
+        other => panic!("expected StateChangedEvent, got {other:?}"),
+    }
+
+    handle.0.shutdown.cancel();
+    let _ = server.await;
 }

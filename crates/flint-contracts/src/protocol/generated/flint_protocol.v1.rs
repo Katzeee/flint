@@ -127,6 +127,120 @@ impl PeerState {
         }
     }
 }
+/// Classification of a network address for reachability visibility and dial priority.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum NetworkAddressKind {
+    Unknown = 0,
+    Lan = 1,
+    Tailscale = 2,
+    Virtual = 3,
+    Loopback = 4,
+}
+impl NetworkAddressKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unknown => "NETWORK_ADDRESS_KIND_UNKNOWN",
+            Self::Lan => "NETWORK_ADDRESS_KIND_LAN",
+            Self::Tailscale => "NETWORK_ADDRESS_KIND_TAILSCALE",
+            Self::Virtual => "NETWORK_ADDRESS_KIND_VIRTUAL",
+            Self::Loopback => "NETWORK_ADDRESS_KIND_LOOPBACK",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "NETWORK_ADDRESS_KIND_UNKNOWN" => Some(Self::Unknown),
+            "NETWORK_ADDRESS_KIND_LAN" => Some(Self::Lan),
+            "NETWORK_ADDRESS_KIND_TAILSCALE" => Some(Self::Tailscale),
+            "NETWORK_ADDRESS_KIND_VIRTUAL" => Some(Self::Virtual),
+            "NETWORK_ADDRESS_KIND_LOOPBACK" => Some(Self::Loopback),
+            _ => None,
+        }
+    }
+}
+/// Stage at which a peer connection attempt completed or failed.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum DialStage {
+    Filter = 0,
+    Tcp = 1,
+    Tls = 2,
+    Identity = 3,
+    Auth = 4,
+}
+impl DialStage {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Filter => "DIAL_STAGE_FILTER",
+            Self::Tcp => "DIAL_STAGE_TCP",
+            Self::Tls => "DIAL_STAGE_TLS",
+            Self::Identity => "DIAL_STAGE_IDENTITY",
+            Self::Auth => "DIAL_STAGE_AUTH",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "DIAL_STAGE_FILTER" => Some(Self::Filter),
+            "DIAL_STAGE_TCP" => Some(Self::Tcp),
+            "DIAL_STAGE_TLS" => Some(Self::Tls),
+            "DIAL_STAGE_IDENTITY" => Some(Self::Identity),
+            "DIAL_STAGE_AUTH" => Some(Self::Auth),
+            _ => None,
+        }
+    }
+}
+/// Topic of a backend state-change notification.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum StateTopic {
+    All = 0,
+    Apps = 1,
+    Peers = 2,
+    Workflows = 3,
+}
+impl StateTopic {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::All => "STATE_TOPIC_ALL",
+            Self::Apps => "STATE_TOPIC_APPS",
+            Self::Peers => "STATE_TOPIC_PEERS",
+            Self::Workflows => "STATE_TOPIC_WORKFLOWS",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "STATE_TOPIC_ALL" => Some(Self::All),
+            "STATE_TOPIC_APPS" => Some(Self::Apps),
+            "STATE_TOPIC_PEERS" => Some(Self::Peers),
+            "STATE_TOPIC_WORKFLOWS" => Some(Self::Workflows),
+            _ => None,
+        }
+    }
+}
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
@@ -139,6 +253,19 @@ pub struct NetworkAddress {
     pub interface: ::prost::alloc::string::String,
     #[prost(string, tag = "2")]
     pub address: ::prost::alloc::string::String,
+    #[prost(enumeration = "NetworkAddressKind", tag = "3")]
+    #[cfg_attr(feature = "typescript", specta(type = NetworkAddressKind))]
+    #[serde(with = "serde_with::As::<serde_with::TryFromInto<NetworkAddressKind>>")]
+    pub kind: i32,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct LocalReachability {
+    #[prost(uint32, tag = "1")]
+    pub port: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub addresses: ::prost::alloc::vec::Vec<NetworkAddress>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -598,6 +725,61 @@ pub struct ListNodesResponse {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
 #[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AddressAttempt {
+    #[prost(string, tag = "1")]
+    pub address: ::prost::alloc::string::String,
+    #[prost(enumeration = "NetworkAddressKind", tag = "2")]
+    #[cfg_attr(feature = "typescript", specta(type = NetworkAddressKind))]
+    #[serde(with = "serde_with::As::<serde_with::TryFromInto<NetworkAddressKind>>")]
+    pub kind: i32,
+    #[prost(enumeration = "DialStage", tag = "3")]
+    #[cfg_attr(feature = "typescript", specta(type = DialStage))]
+    #[serde(with = "serde_with::As::<serde_with::TryFromInto<DialStage>>")]
+    pub stage: i32,
+    #[prost(bool, tag = "4")]
+    pub ok: bool,
+    #[prost(uint64, tag = "5")]
+    pub elapsed_ms: u64,
+    #[prost(string, optional, tag = "6")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "7")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_message: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RemoteDiagnosticEvent {
+    #[prost(string, tag = "1")]
+    pub timestamp: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub operation: ::prost::alloc::string::String,
+    #[prost(string, optional, tag = "3")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_id: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "4")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_address: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(enumeration = "DialStage", tag = "5")]
+    #[cfg_attr(feature = "typescript", specta(type = DialStage))]
+    #[serde(with = "serde_with::As::<serde_with::TryFromInto<DialStage>>")]
+    pub stage: i32,
+    #[prost(bool, tag = "6")]
+    pub ok: bool,
+    #[prost(uint64, tag = "7")]
+    pub elapsed_ms: u64,
+    #[prost(string, optional, tag = "8")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, tag = "9")]
+    pub summary: ::prost::alloc::string::String,
+    #[prost(message, repeated, tag = "10")]
+    pub attempts: ::prost::alloc::vec::Vec<AddressAttempt>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct PeerSessionInfo {
     #[prost(string, tag = "1")]
     pub peer_id: ::prost::alloc::string::String,
@@ -628,6 +810,41 @@ pub struct PeerSessionInfo {
     #[prost(string, optional, tag = "11")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_address: ::core::option::Option<::prost::alloc::string::String>,
+    /// Full one-time invite URI while this outbound peer is Pending; cleared once paired or ended.
+    #[prost(string, optional, tag = "12")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invite: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "13")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(message, optional, boxed, tag = "14")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_diagnostic: ::core::option::Option<
+        ::prost::alloc::boxed::Box<RemoteDiagnosticEvent>,
+    >,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PendingInboundInviteInfo {
+    #[prost(string, tag = "1")]
+    pub peer_id: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub initiator_name: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub initiator_flint_version: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub expires_at: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag = "5")]
+    pub capabilities: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, tag = "6")]
+    pub selected_address: ::prost::alloc::string::String,
+    #[prost(string, tag = "7")]
+    pub fingerprint: ::prost::alloc::string::String,
+    #[prost(message, repeated, tag = "8")]
+    pub attempts: ::prost::alloc::vec::Vec<AddressAttempt>,
+    #[prost(string, tag = "9")]
+    pub inspected_at: ::prost::alloc::string::String,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -683,6 +900,12 @@ pub struct ListPeersResponse {
     pub inbound: ::core::option::Option<PeerSessionInfo>,
     #[prost(message, repeated, tag = "3")]
     pub recent_ended: ::prost::alloc::vec::Vec<PeerSessionInfo>,
+    #[prost(message, optional, tag = "4")]
+    pub pending_inbound: ::core::option::Option<PendingInboundInviteInfo>,
+    #[prost(message, repeated, tag = "5")]
+    pub diagnostics: ::prost::alloc::vec::Vec<RemoteDiagnosticEvent>,
+    #[prost(message, optional, tag = "6")]
+    pub reachability: ::core::option::Option<LocalReachability>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -723,6 +946,32 @@ pub struct InspectRemoteInviteResponse {
     pub selected_address: ::prost::alloc::string::String,
     #[prost(string, tag = "7")]
     pub fingerprint: ::prost::alloc::string::String,
+    #[prost(message, repeated, tag = "8")]
+    pub attempts: ::prost::alloc::vec::Vec<AddressAttempt>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct CancelPendingInboundRequest {}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct CancelPendingInboundResponse {
+    #[prost(bool, tag = "1")]
+    pub cancelled: bool,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct SubscribeStateRequest {}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "typescript", derive(specta::Type))]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StateChangedEvent {
+    #[prost(uint64, tag = "1")]
+    pub revision: u64,
+    #[prost(enumeration = "StateTopic", repeated, tag = "2")]
+    pub topics: ::prost::alloc::vec::Vec<i32>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "typescript", derive(specta::Type))]
@@ -1180,7 +1429,7 @@ pub struct Envelope {
     pub request_id: ::prost::alloc::string::String,
     #[prost(
         oneof = "envelope::Payload",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 100, 101"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 100, 101, 102, 103, 104, 105"
     )]
     pub payload: ::core::option::Option<envelope::Payload>,
 }
@@ -1272,7 +1521,7 @@ pub mod envelope {
         #[prost(message, tag = "42")]
         ListPeersRequest(super::ListPeersRequest),
         #[prost(message, tag = "43")]
-        ListPeersResponse(super::ListPeersResponse),
+        ListPeersResponse(::prost::alloc::boxed::Box<super::ListPeersResponse>),
         #[prost(message, tag = "44")]
         RevokePeerRequest(super::RevokePeerRequest),
         #[prost(message, tag = "45")]
@@ -1352,5 +1601,13 @@ pub mod envelope {
         PeerDetachRequest(super::PeerDetachRequest),
         #[prost(message, tag = "101")]
         PeerDetachResponse(super::PeerDetachResponse),
+        #[prost(message, tag = "102")]
+        CancelPendingInboundRequest(super::CancelPendingInboundRequest),
+        #[prost(message, tag = "103")]
+        CancelPendingInboundResponse(super::CancelPendingInboundResponse),
+        #[prost(message, tag = "104")]
+        SubscribeStateRequest(super::SubscribeStateRequest),
+        #[prost(message, tag = "105")]
+        StateChangedEvent(super::StateChangedEvent),
     }
 }

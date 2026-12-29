@@ -210,9 +210,11 @@ function Fact({ label, children }: Readonly<{ label: string; children: ReactNode
 
 function QuickRun({
   app,
+  workflowsVersion,
   onChange,
 }: Readonly<{
   app: App;
+  workflowsVersion: number;
   onChange: () => void;
 }>) {
   const [code, setCode] = useState("");
@@ -220,21 +222,19 @@ function QuickRun({
   const [submitError, setSubmitError] = useState("");
   const [lastRun, setLastRun] = useState<{ workflowId: string; executionId: string } | null>(null);
   const [runRevision, setRunRevision] = useState(0);
-  const [polling, setPolling] = useState(false);
   const execution = useResource(
     lastRun ? `execution:${lastRun.workflowId}:${lastRun.executionId}` : null,
     () => readExecution(lastRun!.workflowId, lastRun!.executionId, "summary"),
-    polling ? 400 : 0,
-    runRevision,
+    0,
+    runRevision + workflowsVersion,
   );
   const record = execution.data;
   const completed = Boolean(record && record.status !== "running");
   useEffect(() => {
-    if (polling && completed) {
-      setPolling(false);
+    if (completed) {
       onChange();
     }
-  }, [polling, completed, onChange]);
+  }, [completed, onChange]);
   const canRun = code.trim().length > 0 && !submitting;
   const run = async () => {
     if (!canRun) return;
@@ -243,7 +243,6 @@ function QuickRun({
     try {
       const response = await executeCode(app.instance_id, code, app.node_id || null);
       setLastRun({ workflowId: response.workflow_id, executionId: response.execution_id });
-      setPolling(true);
       setRunRevision((value) => value + 1);
       onChange();
     } catch (error) {
@@ -312,11 +311,13 @@ function QuickRun({
 function ApplicationDetail({
   app,
   loading,
+  workflowsVersion,
   onAttached,
   onRefresh,
 }: Readonly<{
   app?: App;
   loading: boolean;
+  workflowsVersion: number;
   onAttached: (app: App) => void;
   onRefresh: () => void;
 }>) {
@@ -365,7 +366,7 @@ function ApplicationDetail({
       setBusyAction(null);
     }
   };
-  const related = useResource(connected ? "workflows" : null, readWorkflows, 5000);
+  const related = useResource(connected ? "workflows" : null, readWorkflows, 0, workflowsVersion);
   const records = related.data?.filter((item) => app && item.instance_ids.includes(app.instance_id)) ?? [];
   const hostWindow = preview.data?.window;
   const application = app ? hostDisplayName(app) : "Application";
@@ -490,7 +491,9 @@ function ApplicationDetail({
             <ErrorNotice error={preview.error} retry={preview.reload} />
             <ErrorNotice error={actionError} />
 
-            {connection === "ready" ? <QuickRun app={app} onChange={related.reload} /> : null}
+            {connection === "ready" ? (
+              <QuickRun app={app} workflowsVersion={workflowsVersion} onChange={related.reload} />
+            ) : null}
 
             {hasDetails ? (
               <List.Section title="Details">
@@ -530,12 +533,14 @@ export function Applications({
   snapshot,
   loading,
   refresh,
+  workflowsVersion = 0,
   onAttached,
 }: Readonly<{
   route: Route;
   snapshot: Snapshot | null;
   loading: boolean;
   refresh: () => void;
+  workflowsVersion?: number;
   onAttached: (app: App) => void;
 }>) {
   const [previewRevision, setPreviewRevision] = useState(0);
@@ -553,6 +558,7 @@ export function Applications({
         key={route.id}
         app={apps.find((app) => app.instance_id === route.id)}
         loading={loading}
+        workflowsVersion={workflowsVersion}
         onAttached={onAttached}
         onRefresh={reload}
       />

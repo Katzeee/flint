@@ -18,13 +18,14 @@ use std::{
 };
 
 pub use bridge::ExportResult;
-pub use control::{BackendStopped, Snapshot};
+pub use control::{BackendStopped, Snapshot, StateSubscription};
 use flint_contracts::config::Config;
 pub use flint_contracts::protocol::{
-    App, CreateRemoteInviteResponse, DEFAULT_WORKFLOW_ID, DetachResponse, ExecuteRequest, ExecuteResponse, Execution,
-    ExecutionStatus, ExecutionView, Failure, FailureCode, GetAppInfoResponse, InspectRemoteInviteResponse,
-    ListPeersResponse, NodeInfo, PeerSessionInfo, PeerState, PingResponse, RemoteActivityEntry, SessionState,
-    StartWorkflowRequest, StartWorkflowResponse, Workflow, WorkflowSummary,
+    AddressAttempt, App, CreateRemoteInviteResponse, DEFAULT_WORKFLOW_ID, DetachResponse, DialStage, ExecuteRequest,
+    ExecuteResponse, Execution, ExecutionStatus, ExecutionView, Failure, FailureCode, GetAppInfoResponse,
+    InspectRemoteInviteResponse, ListPeersResponse, LocalReachability, NetworkAddressKind, NodeInfo, PeerSessionInfo,
+    PeerState, PendingInboundInviteInfo, PingResponse, RemoteActivityEntry, RemoteDiagnosticEvent, SessionState,
+    StartWorkflowRequest, StartWorkflowResponse, StateChangedEvent, StateTopic, Workflow, WorkflowSummary,
 };
 pub use flint_hosts::PrepareEnvOutcome;
 pub type Result<T> = std::result::Result<T, Failure>;

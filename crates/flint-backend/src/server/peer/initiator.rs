@@ -1,12 +1,13 @@
 //! Initiator-side (A) TLS 1.3 Peer handler on the Bridge port and A -> B multiplexed RPC forwarding.
 
 use super::{commands::PeerCommand, *};
+use crate::store::now as iso_now;
 use flint_contracts::{
     protocol::{
-        App, DetachResponse, ExecutionStatus, Failure, FailureCode, GetAppInfoResponse, HostExecuteResponse,
+        App, DetachResponse, DialStage, ExecutionStatus, Failure, FailureCode, GetAppInfoResponse, HostExecuteResponse,
         PeerAttachRequest, PeerConnectRequest, PeerConnected, PeerDetachRequest, PeerExecuteRequest,
         PeerFocusAppRequest, PeerGetAppInfoRequest, PeerHeartbeatAck, PeerListAppsRequest, PeerPairRequest,
-        PeerPairResponse, PeerPreflightRequest, PeerPreflightResponse, PeerState,
+        PeerPairResponse, PeerPreflightRequest, PeerPreflightResponse, PeerState, RemoteDiagnosticEvent, StateTopic,
     },
     remote::{
         PEER_PREAUTH_MAX_FRAME_BYTES, PEER_PREAUTH_TIMEOUT, PEER_PROTOCOL_VERSION, constant_time_eq,
@@ -14,6 +15,7 @@ use flint_contracts::{
     },
 };
 use futures_util::StreamExt;
+use rustls::AlertDescription;
 use tokio::net::TcpStream;
 use tokio_rustls::server::TlsStream;
 
@@ -24,30 +26,125 @@ async fn send_failure(wire: &mut PeerWire, request_id: String, failure: Failure)
     Ok(())
 }
 
+fn record_inbound_handshake_failure(
+    backend: &BackendHandle,
+    peer_id: Option<String>,
+    remote_addr: Option<String>,
+    stage: DialStage,
+    elapsed_ms: u64,
+    error_code: impl Into<String>,
+    summary: impl Into<String>,
+) {
+    backend.0.peers.record_diagnostic(
+        backend,
+        RemoteDiagnosticEvent {
+            timestamp: iso_now(),
+            operation: "inbound_handshake".into(),
+            peer_id,
+            remote_address: remote_addr,
+            stage: stage as i32,
+            ok: false,
+            elapsed_ms,
+            error_code: Some(error_code.into()),
+            summary: summary.into(),
+            attempts: Vec::new(),
+        },
+    );
+}
+
+fn classify_inbound_tls_error(err: &io::Error) -> (DialStage, FailureCode, String) {
+    if let Some(tls_err) = err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+        if matches!(
+            tls_err,
+            rustls::Error::AlertReceived(
+                AlertDescription::BadCertificate | AlertDescription::UnknownCA | AlertDescription::CertificateUnknown
+            )
+        ) {
+            return (
+                DialStage::Identity,
+                FailureCode::TlsIdentityMismatch,
+                "remote peer rejected this machine's TLS fingerprint (stale or mismatched invite)".into(),
+            );
+        }
+    }
+    (
+        DialStage::Tls,
+        FailureCode::TlsHandshakeFailed,
+        format!("inbound TLS handshake failed: {err}"),
+    )
+}
+
 /// Handles an incoming TLS 1.3 Peer connection on the Bridge port.
 pub(crate) async fn handle_tls_connection(backend: BackendHandle, socket: TcpStream) -> Result<()> {
+    let started = Instant::now();
     let remote_addr = socket.peer_addr().ok().map(|a| a.to_string());
-    let tls_stream = tokio::time::timeout(PEER_PREAUTH_TIMEOUT, backend.0.peers.tls.acceptor().accept(socket))
+    let tls_stream = match tokio::time::timeout(PEER_PREAUTH_TIMEOUT, backend.0.peers.tls.acceptor().accept(socket))
         .await
-        .context("peer TLS handshake timed out")?
-        .context("peer TLS handshake failed")?;
+    {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(err)) => {
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let (stage, code, summary) = classify_inbound_tls_error(&err);
+            record_inbound_handshake_failure(&backend, None, remote_addr, stage, elapsed_ms, code.as_str(), summary);
+            return Err(err).context("peer TLS handshake failed");
+        }
+        Err(_) => {
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            record_inbound_handshake_failure(
+                &backend,
+                None,
+                remote_addr,
+                DialStage::Tls,
+                elapsed_ms,
+                FailureCode::ConnectionTimeout.as_str(),
+                "inbound TLS handshake timed out",
+            );
+            anyhow::bail!("peer TLS handshake timed out");
+        }
+    };
 
-    let (mut wire, first) = first_message_limited(tls_stream, PEER_PREAUTH_TIMEOUT, PEER_PREAUTH_MAX_FRAME_BYTES)
-        .await
-        .context("peer pre-auth message failed")?;
+    let (mut wire, first) =
+        match first_message_limited(tls_stream, PEER_PREAUTH_TIMEOUT, PEER_PREAUTH_MAX_FRAME_BYTES).await {
+            Ok(ok) => ok,
+            Err(err) => {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                let code = if err.to_string().contains("timed out") {
+                    FailureCode::ConnectionTimeout
+                } else {
+                    FailureCode::ConnectionFailed
+                };
+                record_inbound_handshake_failure(
+                    &backend,
+                    None,
+                    remote_addr,
+                    DialStage::Auth,
+                    elapsed_ms,
+                    code.as_str(),
+                    format!("inbound peer pre-auth message failed: {err}"),
+                );
+                return Err(err).context("peer pre-auth message failed");
+            }
+        };
 
     let request_id = first.request_id;
     match first.payload.unwrap() {
-        Payload::PeerPreflightRequest(req) => handle_preflight(&backend, &mut wire, request_id, req).await,
-        Payload::PeerPairRequest(req) => handle_pair(&backend, &mut wire, request_id, req).await,
-        Payload::PeerConnectRequest(req) => handle_connect(backend, wire, request_id, req, remote_addr).await,
+        Payload::PeerPreflightRequest(req) => {
+            handle_preflight(&backend, &mut wire, request_id, req, remote_addr, started).await
+        }
+        Payload::PeerPairRequest(req) => handle_pair(&backend, &mut wire, request_id, req, remote_addr, started).await,
+        Payload::PeerConnectRequest(req) => handle_connect(backend, wire, request_id, req, remote_addr, started).await,
         _ => {
-            send_failure(
-                &mut wire,
-                request_id,
-                Failure::with_message(FailureCode::UnknownRequest, "expected a Peer handshake message"),
-            )
-            .await
+            let failure = Failure::with_message(FailureCode::UnknownRequest, "expected a Peer handshake message");
+            record_inbound_handshake_failure(
+                &backend,
+                None,
+                remote_addr,
+                DialStage::Auth,
+                started.elapsed().as_millis() as u64,
+                failure.code.clone(),
+                failure.message.clone(),
+            );
+            send_failure(&mut wire, request_id, failure).await
         }
     }
 }
@@ -57,6 +154,8 @@ async fn handle_preflight(
     wire: &mut PeerWire,
     request_id: String,
     req: PeerPreflightRequest,
+    remote_addr: Option<String>,
+    started: Instant,
 ) -> Result<()> {
     let presented_hash = hash_secret(&req.invite_secret);
     let response = {
@@ -105,7 +204,18 @@ async fn handle_preflight(
                 .await?;
             Ok(())
         }
-        Err(failure) => send_failure(wire, request_id, failure).await,
+        Err(failure) => {
+            record_inbound_handshake_failure(
+                backend,
+                None,
+                remote_addr,
+                DialStage::Auth,
+                started.elapsed().as_millis() as u64,
+                failure.code.clone(),
+                format!("inbound preflight rejected: {}", failure.message),
+            );
+            send_failure(wire, request_id, failure).await
+        }
     }
 }
 
@@ -114,6 +224,8 @@ async fn handle_pair(
     wire: &mut PeerWire,
     request_id: String,
     req: PeerPairRequest,
+    remote_addr: Option<String>,
+    started: Instant,
 ) -> Result<()> {
     let presented_hash = hash_secret(&req.invite_secret);
     let response = {
@@ -154,6 +266,7 @@ async fn handle_pair(
                                 // Atomically consume the one-time invite secret; even if sending the reply
                                 // fails, the invite is never restored and the orphaned credential expires in 30s.
                                 peer.invite_secret_hash = None;
+                                peer.pending_invite = None;
                                 peer.credential_hash = Some(hash_secret(&credential));
                                 peer.state = PeerState::Connecting;
                                 peer.allow_reconnect = true;
@@ -177,10 +290,22 @@ async fn handle_pair(
 
     match response {
         Ok(resp) => {
+            backend.notify(&[StateTopic::Peers]);
             wire.send(envelope(request_id, Payload::PeerPairResponse(resp))).await?;
             Ok(())
         }
-        Err(failure) => send_failure(wire, request_id, failure).await,
+        Err(failure) => {
+            record_inbound_handshake_failure(
+                backend,
+                (!req.peer_id.is_empty()).then_some(req.peer_id),
+                remote_addr,
+                DialStage::Auth,
+                started.elapsed().as_millis() as u64,
+                failure.code.clone(),
+                format!("inbound pairing rejected: {}", failure.message),
+            );
+            send_failure(wire, request_id, failure).await
+        }
     }
 }
 
@@ -190,6 +315,7 @@ async fn handle_connect(
     request_id: String,
     req: PeerConnectRequest,
     remote_addr: Option<String>,
+    started: Instant,
 ) -> Result<()> {
     let presented_hash = hash_secret(&req.peer_credential);
     let peer_id = req.peer_id.clone();
@@ -226,7 +352,7 @@ async fn handle_connect(
                     if !req.helper_node_name.trim().is_empty() {
                         peer.helper_name = Some(req.helper_node_name.trim().to_string());
                     }
-                    peer.remote_address = remote_addr;
+                    peer.remote_address = remote_addr.clone();
                     // Preserve handshake/offline deadlines until PeerConnected is sent cleanly.
                     Ok((conn_gen, prev_channel))
                 }
@@ -236,7 +362,18 @@ async fn handle_connect(
 
     let (conn_gen, prev_channel) = match admission {
         Ok(ok) => ok,
-        Err(failure) => return send_failure(&mut wire, request_id, failure).await,
+        Err(failure) => {
+            record_inbound_handshake_failure(
+                &backend,
+                (!peer_id.is_empty()).then_some(peer_id),
+                remote_addr,
+                DialStage::Auth,
+                started.elapsed().as_millis() as u64,
+                failure.code.clone(),
+                format!("inbound connect rejected: {}", failure.message),
+            );
+            return send_failure(&mut wire, request_id, failure).await;
+        }
     };
     if let Some(prev) = prev_channel {
         prev.cancel.cancel();
@@ -255,7 +392,7 @@ async fn handle_connect(
         .send(envelope(request_id, Payload::PeerConnected(connected_msg)))
         .await
     {
-        backend.0.peers.mark_outbound_offline(&peer_id, conn_gen);
+        backend.0.peers.mark_outbound_offline(&backend, &peer_id, conn_gen);
         return Err(err.into());
     }
 
@@ -294,6 +431,7 @@ async fn handle_connect(
     for waiter in waiters.1 {
         let _ = waiter.send(Ok(waiters.0.clone()));
     }
+    backend.notify(&[StateTopic::Peers, StateTopic::Apps]);
 
     let (sink, mut stream) = wire.split();
     let writer = tokio::spawn(run_priority_writer(sink, hb_rx, rpc_rx, cancel.clone()));
@@ -309,15 +447,20 @@ async fn handle_connect(
         };
         match message.payload.unwrap() {
             Payload::PeerHeartbeat(hb) => {
-                let (ack, pending_execs) = {
+                let (ack, changed, pending_execs) = {
                     let mut store = backend.0.peers.store.lock().unwrap();
                     if let Some(peer) = store.outbound.get_mut(&peer_id).filter(|p| p.conn_gen == conn_gen) {
                         peer.last_heartbeat = Instant::now();
-                        (true, apply_pause_state(peer, hb.paused, hb.pause_revision))
+                        let prev_state = peer.state;
+                        let pending = apply_pause_state(peer, hb.paused, hb.pause_revision);
+                        (true, peer.state != prev_state, pending)
                     } else {
-                        (false, Vec::new())
+                        (false, false, Vec::new())
                     }
                 };
+                if changed {
+                    backend.notify(&[StateTopic::Peers, StateTopic::Apps]);
+                }
                 for exec in pending_execs {
                     exec.fail_disconnected();
                 }
@@ -329,13 +472,18 @@ async fn handle_connect(
                 }
             }
             Payload::PeerStateUpdate(update) => {
-                let pending_execs = {
+                let (changed, pending_execs) = {
                     let mut store = backend.0.peers.store.lock().unwrap();
                     let Some(peer) = store.outbound.get_mut(&peer_id).filter(|p| p.conn_gen == conn_gen) else {
                         break;
                     };
-                    apply_pause_state(peer, update.paused, update.pause_revision)
+                    let prev_state = peer.state;
+                    let pending = apply_pause_state(peer, update.paused, update.pause_revision);
+                    (peer.state != prev_state, pending)
                 };
+                if changed {
+                    backend.notify(&[StateTopic::Peers, StateTopic::Apps]);
+                }
                 for exec in pending_execs {
                     exec.fail_disconnected();
                 }
@@ -347,7 +495,7 @@ async fn handle_connect(
                 } else {
                     bye.reason.as_str()
                 };
-                let _ = backend.0.peers.close_outbound_peer(&peer_id, reason).await;
+                let _ = backend.0.peers.close_outbound_peer(&backend, &peer_id, reason).await;
                 break;
             }
             Payload::ExecutionOutputUpdate(update) => {
@@ -437,7 +585,7 @@ async fn handle_connect(
     cancel.cancel();
     let _ = writer.await;
     if !explicit_goodbye {
-        backend.0.peers.mark_outbound_offline(&peer_id, conn_gen);
+        backend.0.peers.mark_outbound_offline(&backend, &peer_id, conn_gen);
     }
     Ok(())
 }

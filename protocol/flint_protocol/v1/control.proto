@@ -6,6 +6,11 @@ message PingRequest {}
 message NetworkAddress {
   string interface = 1;
   string address = 2;
+  NetworkAddressKind kind = 3;
+}
+message LocalReachability {
+  uint32 port = 1;
+  repeated NetworkAddress addresses = 2;
 }
 message PingResponse {
   bool ready = 1;
@@ -215,6 +220,29 @@ message NodeInfo {
 message ListNodesRequest {}
 message ListNodesResponse { repeated NodeInfo nodes = 1; }
 
+message AddressAttempt {
+  string address = 1;
+  NetworkAddressKind kind = 2;
+  DialStage stage = 3;
+  bool ok = 4;
+  uint64 elapsed_ms = 5;
+  optional string error_code = 6;
+  optional string error_message = 7;
+}
+
+message RemoteDiagnosticEvent {
+  string timestamp = 1;
+  string operation = 2;
+  optional string peer_id = 3;
+  optional string remote_address = 4;
+  DialStage stage = 5;
+  bool ok = 6;
+  uint64 elapsed_ms = 7;
+  optional string error_code = 8;
+  string summary = 9;
+  repeated AddressAttempt attempts = 10;
+}
+
 message PeerSessionInfo {
   string peer_id = 1;
   string role = 2;
@@ -227,6 +255,22 @@ message PeerSessionInfo {
   optional string last_activity_at = 9;
   optional string end_reason = 10;
   optional string remote_address = 11;
+  // Full one-time invite URI while this outbound peer is Pending; cleared once paired or ended.
+  optional string invite = 12;
+  optional string fingerprint = 13;
+  RemoteDiagnosticEvent last_diagnostic = 14;
+}
+
+message PendingInboundInviteInfo {
+  string peer_id = 1;
+  string initiator_name = 2;
+  string initiator_flint_version = 3;
+  string expires_at = 4;
+  repeated string capabilities = 5;
+  string selected_address = 6;
+  string fingerprint = 7;
+  repeated AddressAttempt attempts = 8;
+  string inspected_at = 9;
 }
 
 message CreateRemoteInviteRequest {
@@ -254,6 +298,9 @@ message ListPeersResponse {
   repeated PeerSessionInfo outbound = 1;
   PeerSessionInfo inbound = 2;
   repeated PeerSessionInfo recent_ended = 3;
+  PendingInboundInviteInfo pending_inbound = 4;
+  repeated RemoteDiagnosticEvent diagnostics = 5;
+  LocalReachability reachability = 6;
 }
 
 message RevokePeerRequest {
@@ -274,6 +321,18 @@ message InspectRemoteInviteResponse {
   repeated string capabilities = 5;
   string selected_address = 6;
   string fingerprint = 7;
+  repeated AddressAttempt attempts = 8;
+}
+
+message CancelPendingInboundRequest {}
+message CancelPendingInboundResponse {
+  bool cancelled = 1;
+}
+
+message SubscribeStateRequest {}
+message StateChangedEvent {
+  uint64 revision = 1;
+  repeated StateTopic topics = 2;
 }
 
 message JoinRemoteSessionRequest {

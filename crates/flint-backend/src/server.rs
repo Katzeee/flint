@@ -7,13 +7,16 @@ use flint_contracts::protocol::{envelope::Payload, *};
 use futures_util::SinkExt;
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    net::{Ipv4Addr, SocketAddr},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{mpsc, oneshot},
+    sync::{broadcast, mpsc, oneshot},
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
@@ -24,6 +27,7 @@ mod bridge;
 mod companion;
 mod control;
 mod executions;
+mod network;
 mod peer;
 mod shell;
 mod state;
@@ -64,6 +68,38 @@ impl From<BackendBusy> for Failure {
     }
 }
 
+pub(crate) struct StateNotifier {
+    revision: AtomicU64,
+    tx: broadcast::Sender<StateChangedEvent>,
+}
+
+impl StateNotifier {
+    fn new() -> Self {
+        let (tx, _) = broadcast::channel(64);
+        Self {
+            revision: AtomicU64::new(1),
+            tx,
+        }
+    }
+
+    pub(crate) fn current_revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn subscribe(&self) -> (u64, broadcast::Receiver<StateChangedEvent>) {
+        let rx = self.tx.subscribe();
+        (self.current_revision(), rx)
+    }
+
+    pub(crate) fn notify(&self, topics: &[StateTopic]) {
+        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.tx.send(StateChangedEvent {
+            revision,
+            topics: topics.iter().map(|t| *t as i32).collect(),
+        });
+    }
+}
+
 struct Shared {
     bound_bridge: SocketAddr,
     timeout: Duration,
@@ -74,6 +110,7 @@ struct Shared {
     shell: LocalShell,
     companions: CompanionSupervisor,
     peers: PeerManager,
+    events: StateNotifier,
     shutdown: CancellationToken,
 }
 
@@ -84,9 +121,12 @@ impl BackendHandle {
         PingResponse {
             ready: !self.0.state.lock().unwrap().stopping,
             pid: std::process::id(),
-            bridge_addresses: bridge_addresses(self.0.bound_bridge.ip()),
+            bridge_addresses: network::bridge_addresses(self.0.bound_bridge.ip()),
             bridge_port: self.0.bound_bridge.port().into(),
         }
+    }
+    pub(crate) fn notify(&self, topics: &[StateTopic]) {
+        self.0.events.notify(topics);
     }
     pub fn request_stop(&self) -> Result<(), BackendBusy> {
         self.begin_stop()?;
@@ -102,29 +142,6 @@ impl BackendHandle {
         state.stopping = true;
         Ok(())
     }
-}
-
-fn bridge_addresses(listen: IpAddr) -> Vec<NetworkAddress> {
-    if !listen.is_unspecified() {
-        return vec![NetworkAddress {
-            interface: String::new(),
-            address: listen.to_string(),
-        }];
-    }
-    let mut addresses: Vec<_> = sysinfo::Networks::new_with_refreshed_list()
-        .iter()
-        .flat_map(|(interface, data)| {
-            data.ip_networks().iter().filter_map(move |network| match network.addr {
-                IpAddr::V4(address) if !address.is_loopback() && !address.is_link_local() => Some(NetworkAddress {
-                    interface: interface.clone(),
-                    address: address.to_string(),
-                }),
-                _ => None,
-            })
-        })
-        .collect();
-    addresses.sort_by(|a, b| (&a.interface, &a.address).cmp(&(&b.interface, &b.address)));
-    addresses
 }
 
 async fn listen(endpoint: SocketAddr) -> Result<TcpListener> {
@@ -211,6 +228,7 @@ impl Backend {
             shell,
             companions: CompanionSupervisor::default(),
             peers,
+            events: StateNotifier::new(),
             shutdown: CancellationToken::new(),
         };
         Ok(Self {
@@ -264,6 +282,7 @@ impl Backend {
 fn disconnect(backend: &BackendHandle, session_id: &str) {
     let jobs = backend.0.state.lock().unwrap().remove_session(session_id);
     executions::fail_disconnected(jobs);
+    backend.notify(&[StateTopic::Apps]);
 }
 
 #[cfg(test)]

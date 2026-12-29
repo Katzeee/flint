@@ -100,5 +100,9 @@ message Envelope {
     // for on-demand binary data streams (e.g. A <-> B file transfer).
     PeerDetachRequest peer_detach_request = 100;
     PeerDetachResponse peer_detach_response = 101;
+    CancelPendingInboundRequest cancel_pending_inbound_request = 102;
+    CancelPendingInboundResponse cancel_pending_inbound_response = 103;
+    SubscribeStateRequest subscribe_state_request = 104;
+    StateChangedEvent state_changed_event = 105;
   }
 }

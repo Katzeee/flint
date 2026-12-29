@@ -142,12 +142,15 @@ enum RemoteCommand {
         #[arg(long)]
         peer_id: String,
     },
-    /// Inspect an invite over pinned TLS 1.3 without consuming it.
+    /// Inspect an invite over pinned TLS 1.3 without consuming it and stage it on the backend for approval.
     Inspect(InviteInput),
+    /// Dismiss the currently staged pending inbound invite on the backend.
+    CancelPending,
     /// Authorize and join an initiator's remote assistance session over pinned TLS 1.3.
+    /// Omit the invite argument to approve the currently staged pending invite.
     Join {
         #[command(flatten)]
-        input: InviteInput,
+        input: OptionalInviteInput,
         #[arg(long, default_value = "", help = "Node name reported to the initiator")]
         name: String,
         #[arg(long, help = "Skip interactive confirmation prompt")]
@@ -170,6 +173,15 @@ enum RemoteCommand {
 #[command(group(clap::ArgGroup::new("invite_source").required(true).args(["invite", "stdin"])))]
 struct InviteInput {
     #[arg(help = "Invite URI (prefer --stdin to avoid recording secrets in shell history or process args)")]
+    invite: Option<String>,
+    #[arg(long, help = "Read the invite URI from standard input")]
+    stdin: bool,
+}
+
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("optional_invite_source").required(false).args(["invite", "stdin"])))]
+struct OptionalInviteInput {
+    #[arg(help = "Optional invite URI; omit to approve the pending invite already staged on the backend")]
     invite: Option<String>,
     #[arg(long, help = "Read the invite URI from standard input")]
     stdin: bool,
@@ -347,9 +359,12 @@ enum Output {
         nodes: Vec<application::NodeInfo>,
     },
     RemoteInvite(application::CreateRemoteInviteResponse),
-    RemotePeers(application::ListPeersResponse),
+    RemotePeers(Box<application::ListPeersResponse>),
     RemoteSession(application::PeerSessionInfo),
     RemoteInspect(application::InspectRemoteInviteResponse),
+    RemotePendingCancelled {
+        cancelled: bool,
+    },
     RemoteActivity {
         entries: Vec<application::RemoteActivityEntry>,
     },
@@ -434,22 +449,33 @@ fn run_command(command: Command) -> Result<Option<Output>> {
     }
     // File and terminal input belong to the CLI, before any product operation.
     let mut invite_text: Option<String> = None;
-    let read_invite_input = |input: &InviteInput| -> Result<String> {
-        if input.stdin {
-            let mut raw = String::new();
-            std::io::stdin()
-                .read_to_string(&mut raw)
-                .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
-            Ok(raw.trim().to_string())
-        } else {
-            Ok(input.invite.clone().unwrap_or_default().trim().to_string())
-        }
+    let read_stdin_invite = || -> Result<String> {
+        let mut raw = String::new();
+        std::io::stdin()
+            .read_to_string(&mut raw)
+            .map_err(|error| Failure::caused_by(FailureCode::CommandFailed, &error))?;
+        Ok(raw.trim().to_string())
     };
-    if let Command::Remote {
-        command: RemoteCommand::Inspect(ref input) | RemoteCommand::Join { ref input, .. },
-    } = command
-    {
-        invite_text = Some(read_invite_input(input)?);
+    match &command {
+        Command::Remote {
+            command: RemoteCommand::Inspect(input),
+        } => {
+            invite_text = Some(if input.stdin {
+                read_stdin_invite()?
+            } else {
+                input.invite.clone().unwrap_or_default().trim().to_string()
+            });
+        }
+        Command::Remote {
+            command: RemoteCommand::Join { input, .. },
+        } => {
+            if input.stdin {
+                invite_text = Some(read_stdin_invite()?);
+            } else if let Some(uri) = input.invite.as_ref() {
+                invite_text = Some(uri.trim().to_string());
+            }
+        }
+        _ => {}
     }
     let execute = if let Command::Exec {
         execute: ref e,
@@ -576,7 +602,7 @@ async fn dispatch(command: Command, execute: Option<ExecuteRequest>, invite_text
             RemoteCommand::Wait { peer_id, timeout } => {
                 Output::RemoteSession(running_application().await?.wait_for_peer(peer_id, timeout).await?)
             }
-            RemoteCommand::List => Output::RemotePeers(running_application().await?.list_peers().await?),
+            RemoteCommand::List => Output::RemotePeers(Box::new(running_application().await?.list_peers().await?)),
             RemoteCommand::Revoke { peer_id } => {
                 Output::RemoteSession(running_application().await?.revoke_peer(peer_id).await?)
             }
@@ -584,26 +610,51 @@ async fn dispatch(command: Command, execute: Option<ExecuteRequest>, invite_text
                 let invite = invite_text.expect("invite is read before dispatch");
                 Output::RemoteInspect(running_application().await?.inspect_remote_invite(invite).await?)
             }
+            RemoteCommand::CancelPending => Output::RemotePendingCancelled {
+                cancelled: running_application().await?.cancel_pending_inbound().await?,
+            },
             RemoteCommand::Join { name, yes, .. } => {
-                let invite = invite_text.expect("invite is read before dispatch");
                 let app = running_application().await?;
-                let inspected = app.inspect_remote_invite(invite.clone()).await?;
-                if !yes {
-                    return Err(Failure::with_message(
-                        FailureCode::InvalidArguments,
-                        format!(
-                            "review initiator {:?} ({}, expires {}, capabilities {:?}) and re-run with --yes to authorize",
-                            inspected.initiator_name,
-                            inspected.selected_address,
-                            inspected.expires_at,
-                            inspected.capabilities
-                        ),
-                    ));
+                match (invite_text, yes) {
+                    (Some(invite), false) => {
+                        let inspected = app.inspect_remote_invite(invite).await?;
+                        return Err(Failure::with_message(
+                            FailureCode::InvalidArguments,
+                            format!(
+                                "staged pending invite from {:?} ({}, expires {}, capabilities {:?}); approve in GUI or run `flint remote join --yes`",
+                                inspected.initiator_name,
+                                inspected.selected_address,
+                                inspected.expires_at,
+                                inspected.capabilities
+                            ),
+                        ));
+                    }
+                    (None, false) => {
+                        let peers = app.list_peers().await?;
+                        let Some(pending) = peers.pending_inbound else {
+                            return Err(Failure::with_message(
+                                FailureCode::InviteInvalid,
+                                "no pending invite staged; pass an invite URI or run `flint remote inspect` first",
+                            ));
+                        };
+                        return Err(Failure::with_message(
+                            FailureCode::InvalidArguments,
+                            format!(
+                                "review pending invite from {:?} ({}, expires {}, capabilities {:?}) and re-run `flint remote join --yes`",
+                                pending.initiator_name,
+                                pending.selected_address,
+                                pending.expires_at,
+                                pending.capabilities
+                            ),
+                        ));
+                    }
+                    (Some(invite), true) => {
+                        Output::RemoteSession(app.join_remote_session(invite, name, None, Vec::new()).await?)
+                    }
+                    (None, true) => {
+                        Output::RemoteSession(app.join_remote_session(String::new(), name, None, Vec::new()).await?)
+                    }
                 }
-                Output::RemoteSession(
-                    app.join_remote_session(invite, name, Some(inspected.peer_id), inspected.capabilities)
-                        .await?,
-                )
             }
             RemoteCommand::Pause => {
                 Output::RemoteSession(running_application().await?.set_inbound_assist_paused(true).await?)

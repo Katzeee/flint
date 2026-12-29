@@ -1,18 +1,124 @@
-use super::ipc::{self, DesktopOpened};
-use crate::application::Application;
+use super::ipc::{self, BackendStateChanged, DesktopOpened, TrayActionError, WatcherNudge};
+use crate::application::{Application, ListPeersResponse, PeerState, StateTopic};
+use std::time::Duration;
 use tauri::{
-    Manager,
+    AppHandle, Manager, Wry,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
 use tauri_specta::Event;
 
-fn show(app: &tauri::AppHandle) {
+const TRAY_ID: &str = "flint";
+
+fn show(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+#[derive(Clone)]
+struct TrayController {
+    pause_remote: MenuItem<Wry>,
+    end_remote: MenuItem<Wry>,
+}
+
+impl TrayController {
+    fn sync(&self, app: &AppHandle, peers: Option<&ListPeersResponse>) {
+        let active_inbound = peers
+            .and_then(|p| p.inbound.as_ref())
+            .filter(|session| session.state() != PeerState::Ended);
+
+        let tooltip = if let Some(inbound) = active_inbound {
+            let paused = inbound.state() == PeerState::Paused;
+            let _ = self.pause_remote.set_text(if paused {
+                "Resume remote assistance"
+            } else {
+                "Pause remote assistance"
+            });
+            let _ = self.pause_remote.set_enabled(true);
+            let _ = self.end_remote.set_enabled(true);
+            let label = if inbound.name.is_empty() {
+                inbound.peer_id.as_str()
+            } else {
+                inbound.name.as_str()
+            };
+            if paused {
+                format!("Flint — Remote assistance paused ({label})")
+            } else {
+                format!("Flint — Assisted by {label}")
+            }
+        } else {
+            let _ = self.pause_remote.set_text("Pause remote assistance");
+            let _ = self.pause_remote.set_enabled(false);
+            let _ = self.end_remote.set_enabled(false);
+            if peers.is_some_and(|p| p.pending_inbound.is_some()) {
+                "Flint — Remote invite awaiting approval".to_string()
+            } else if peers.is_some_and(|p| p.outbound.iter().any(|s| s.state() != PeerState::Ended)) {
+                "Flint — Remote assistance active".to_string()
+            } else {
+                "Flint".to_string()
+            }
+        };
+
+        if let Some(tray) = app.tray_by_id(TRAY_ID) {
+            let _ = tray.set_tooltip(Some(tooltip));
+        }
+    }
+}
+
+async fn refresh_tray_and_window(app: &AppHandle, tray: &TrayController) {
+    let state = app.state::<Application>();
+    let peers = state.list_peers().await.ok();
+    tray.sync(app, peers.as_ref());
+    let _ = BackendStateChanged {
+        revision: 0,
+        running: peers.is_some(),
+        topics: vec![StateTopic::Peers],
+    }
+    .emit(app);
+}
+
+fn spawn_backend_watcher(app: AppHandle, tray: TrayController, nudge: std::sync::Arc<tokio::sync::Notify>) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let state = app.state::<Application>();
+            if let Ok(mut sub) = state.subscribe_state().await {
+                while let Some(event) = sub.next().await {
+                    let topics: Vec<StateTopic> = event
+                        .topics
+                        .into_iter()
+                        .filter_map(|raw| StateTopic::try_from(raw).ok())
+                        .collect();
+                    let touches_peers =
+                        topics.is_empty() || topics.contains(&StateTopic::All) || topics.contains(&StateTopic::Peers);
+                    if touches_peers {
+                        let peers = state.list_peers().await.ok();
+                        tray.sync(&app, peers.as_ref());
+                    }
+                    let _ = BackendStateChanged {
+                        revision: event.revision,
+                        running: true,
+                        topics,
+                    }
+                    .emit(&app);
+                }
+                // Control stream closed (backend stopped or restarted).
+                tray.sync(&app, None);
+                let _ = BackendStateChanged {
+                    revision: 0,
+                    running: false,
+                    topics: vec![StateTopic::All],
+                }
+                .emit(&app);
+            }
+            tokio::select! {
+                _ = nudge.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+        }
+    });
 }
 
 pub(crate) fn run(application: Application) -> anyhow::Result<()> {
@@ -34,6 +140,9 @@ pub(crate) fn run(application: Application) -> anyhow::Result<()> {
     // Keep window icons sharp regardless of the frame order inside the ICO.
     context.set_default_window_icon(Some(tauri::include_image!("icons/icon.png")));
     let bindings = ipc::bindings();
+    let watcher_nudge = WatcherNudge::default();
+    let nudge_handle = watcher_nudge.handle();
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show(app);
@@ -41,38 +150,76 @@ pub(crate) fn run(application: Application) -> anyhow::Result<()> {
         }))
         .plugin(tauri_plugin_decoration::init())
         .manage(application)
+        .manage(watcher_nudge)
         .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {
             bindings.mount_events(app);
             let open = MenuItem::with_id(app, "open", "Open flint", true, None::<&str>)?;
-            let pause_remote = MenuItem::with_id(app, "pause-remote", "Pause remote assistance", true, None::<&str>)?;
-            let end_remote = MenuItem::with_id(app, "end-remote", "End remote assistance", true, None::<&str>)?;
+            let pause_remote = MenuItem::with_id(app, "pause-remote", "Pause remote assistance", false, None::<&str>)?;
+            let end_remote = MenuItem::with_id(app, "end-remote", "End remote assistance", false, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit desktop", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &pause_remote, &end_remote, &quit])?;
-            TrayIconBuilder::with_id("flint")
+            let tray_controller = TrayController {
+                pause_remote,
+                end_remote,
+            };
+            let tray_for_events = tray_controller.clone();
+            TrayIconBuilder::with_id(TRAY_ID)
                 .icon(tauri::include_image!("icons/32x32.png"))
-                .tooltip("flint")
+                .tooltip("Flint")
                 .menu(&menu)
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => show(app),
                     "pause-remote" => {
                         let handle = app.clone();
+                        let tray = tray_for_events.clone();
                         tauri::async_runtime::spawn(async move {
                             let state = handle.state::<Application>();
-                            let _ = state.set_inbound_assist_paused(true).await;
+                            let currently_paused = state
+                                .list_peers()
+                                .await
+                                .ok()
+                                .and_then(|p| p.inbound)
+                                .is_some_and(|s| s.state() == PeerState::Paused);
+                            let action = if currently_paused {
+                                "Resume remote assistance"
+                            } else {
+                                "Pause remote assistance"
+                            };
+                            if let Err(err) = state.set_inbound_assist_paused(!currently_paused).await {
+                                eprintln!("tray {action} failed: {err}");
+                                let _ = TrayActionError {
+                                    action: action.to_string(),
+                                    message: err.message,
+                                }
+                                .emit(&handle);
+                                show(&handle);
+                            }
+                            refresh_tray_and_window(&handle, &tray).await;
                         });
                     }
                     "end-remote" => {
                         let handle = app.clone();
+                        let tray = tray_for_events.clone();
                         tauri::async_runtime::spawn(async move {
                             let state = handle.state::<Application>();
-                            let _ = state.leave_inbound_assist().await;
+                            if let Err(err) = state.leave_inbound_assist().await {
+                                eprintln!("tray End remote assistance failed: {err}");
+                                let _ = TrayActionError {
+                                    action: "End remote assistance".to_string(),
+                                    message: err.message,
+                                }
+                                .emit(&handle);
+                                show(&handle);
+                            }
+                            refresh_tray_and_window(&handle, &tray).await;
                         });
                     }
                     "quit" => app.exit(0),
                     _ => {}
                 })
                 .build(app)?;
+            spawn_backend_watcher(app.handle().clone(), tray_controller, nudge_handle);
             show(app.handle());
             Ok(())
         })

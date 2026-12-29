@@ -1,15 +1,18 @@
-//! Helper-side (B) pinned TLS 1.3 connector, single inbound session lifecycle, and incoming RPC dispatch.
+//! Helper-side (B) pinned TLS 1.3 Happy Eyeballs connector, single inbound session lifecycle,
+//! structured per-address dial diagnostics, and incoming RPC dispatch.
 
 use super::{commands::PeerCommand, *};
+use crate::store::now as iso_now;
 use flint_contracts::{
     protocol::{
-        ExecutionOutputUpdate, Failure, FailureCode, InspectRemoteInviteResponse, JoinRemoteSessionRequest,
-        PeerConnectRequest, PeerExecuteResponse, PeerHeartbeat, PeerPairRequest, PeerPreflightRequest, PeerSessionInfo,
-        PeerState, PeerStateUpdate,
+        AddressAttempt, DialStage, ExecutionOutputUpdate, Failure, FailureCode, InspectRemoteInviteResponse,
+        JoinRemoteSessionRequest, NetworkAddressKind, PeerConnectRequest, PeerExecuteResponse, PeerHeartbeat,
+        PeerPairRequest, PeerPreflightRequest, PeerPreflightResponse, PeerSessionInfo, PeerState, PeerStateUpdate,
+        RemoteDiagnosticEvent, StateTopic,
     },
     remote::{
-        InvitePayload, PEER_PREAUTH_MAX_FRAME_BYTES, PEER_PREAUTH_TIMEOUT, PEER_PROTOCOL_VERSION, decode_invite,
-        default_capabilities, intersect_capabilities, parse_allowed_peer_addr,
+        InvitePayload, PEER_PREAUTH_MAX_FRAME_BYTES, PEER_PREAUTH_TIMEOUT, PEER_PROTOCOL_VERSION, PeerAddressError,
+        decode_invite_envelope, default_capabilities, intersect_capabilities, parse_peer_addr_checked,
     },
 };
 use futures_util::StreamExt;
@@ -19,110 +22,655 @@ use tokio_rustls::client::TlsStream;
 
 type ClientPeerWire = flint_contracts::protocol::framing::Wire<TlsStream<TcpStream>>;
 
-async fn connect_pinned_tls(addr: SocketAddr, fingerprint: &str) -> std::result::Result<TlsStream<TcpStream>, Failure> {
-    let connector = tls::connector_for_fingerprint(fingerprint.to_string())
-        .map_err(|e| Failure::caused_by(FailureCode::ConnectionFailed, e.as_ref()))?;
-    let tcp = tokio::time::timeout(PEER_PREAUTH_TIMEOUT, TcpStream::connect(addr))
-        .await
-        .map_err(|_| Failure::with_message(FailureCode::ConnectionFailed, format!("timed out connecting to {addr}")))?
-        .map_err(|e| Failure::caused_by(FailureCode::ConnectionFailed, &e))?;
-    let tls_stream = tokio::time::timeout(PEER_PREAUTH_TIMEOUT, connector.connect(tls::server_name(), tcp))
-        .await
-        .map_err(|_| Failure::with_message(FailureCode::ConnectionFailed, "TLS handshake timed out"))?
-        .map_err(|e| {
-            Failure::with_message(
-                FailureCode::ConnectionFailed,
-                format!("TLS handshake or public-key fingerprint verification failed: {e}"),
-            )
-        })?;
-    Ok(tls_stream)
+/// Happy Eyeballs stagger between launching candidate address dials.
+/// Fast failures (such as connection refused) launch the next candidate immediately without waiting.
+const HAPPY_EYEBALLS_STAGGER: Duration = Duration::from_millis(250);
+
+struct DialError {
+    stage: DialStage,
+    failure: Failure,
+    elapsed_ms: u64,
 }
 
-async fn preflight_over_candidates(
-    payload: &InvitePayload,
-) -> std::result::Result<(SocketAddr, flint_contracts::protocol::PeerPreflightResponse), Failure> {
-    let supported = default_capabilities();
-    let mut last_error: Option<Failure> = None;
-    for raw in &payload.addrs {
-        let addr = match parse_allowed_peer_addr(raw) {
-            Ok(addr) => addr,
-            Err(err) => {
-                last_error = Some(Failure::caused_by(FailureCode::InviteInvalid, err.as_ref()));
-                continue;
+impl DialError {
+    fn into_attempt(self, address: String, kind: NetworkAddressKind) -> (AddressAttempt, Failure) {
+        let attempt = AddressAttempt {
+            address,
+            kind: kind as i32,
+            stage: self.stage as i32,
+            ok: false,
+            elapsed_ms: self.elapsed_ms,
+            error_code: Some(self.failure.code.clone()),
+            error_message: Some(self.failure.message.clone()),
+        };
+        (attempt, self.failure)
+    }
+}
+
+fn classify_tcp_error(addr: SocketAddr, err: &io::Error) -> Failure {
+    match err.kind() {
+        io::ErrorKind::ConnectionRefused => Failure::with_message(
+            FailureCode::ConnectionRefused,
+            format!("connection refused by {addr}; remote Flint may not be listening on this port"),
+        ),
+        io::ErrorKind::TimedOut => Failure::with_message(
+            FailureCode::ConnectionTimeout,
+            format!("TCP connection to {addr} timed out: {err}"),
+        ),
+        _ => Failure::with_message(
+            FailureCode::ConnectionFailed,
+            format!("TCP connection to {addr} failed: {err}"),
+        ),
+    }
+}
+
+fn classify_tls_client_error(addr: SocketAddr, err: &io::Error) -> (DialStage, Failure) {
+    if let Some(tls_err) = err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+        match tls_err {
+            rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) => {
+                if let Some(mismatch) = other.0.downcast_ref::<tls::FingerprintMismatchError>() {
+                    return (
+                        DialStage::Identity,
+                        Failure::with_message(FailureCode::TlsIdentityMismatch, format!("{mismatch} on {addr}")),
+                    );
+                }
+                return (
+                    DialStage::Identity,
+                    Failure::with_message(
+                        FailureCode::TlsIdentityMismatch,
+                        format!("TLS identity verification failed on {addr}: {err}"),
+                    ),
+                );
             }
-        };
-        let tls_stream = match connect_pinned_tls(addr, &payload.fp).await {
-            Ok(stream) => stream,
-            Err(err) => {
-                last_error = Some(err);
-                continue;
+            rustls::Error::InvalidCertificate(_) => {
+                return (
+                    DialStage::Identity,
+                    Failure::with_message(
+                        FailureCode::TlsIdentityMismatch,
+                        format!("TLS certificate verification failed on {addr}: {err}"),
+                    ),
+                );
             }
-        };
-        let mut wire = framed_with_limit(tls_stream, PEER_PREAUTH_MAX_FRAME_BYTES);
-        let req_id = Uuid::new_v4().simple().to_string();
-        let request = PeerPreflightRequest {
-            invite_secret: payload.secret.clone(),
-            peer_protocol_version: PEER_PROTOCOL_VERSION,
-            flint_version: env!("CARGO_PKG_VERSION").to_string(),
-            supported_capabilities: supported.clone(),
-        };
-        if let Err(err) = wire
-            .send(envelope(req_id.clone(), Payload::PeerPreflightRequest(request)))
-            .await
-        {
-            last_error = Some(Failure::caused_by(FailureCode::ConnectionFailed, &err));
-            continue;
+            _ => {}
         }
-        let resp = match tokio::time::timeout(PEER_PREAUTH_TIMEOUT, read_envelope(&mut wire)).await {
-            Ok(Ok(env)) => env,
-            Ok(Err(err)) => {
-                last_error = Some(Failure::caused_by(FailureCode::ConnectionFailed, &err));
-                continue;
+    }
+    (
+        DialStage::Tls,
+        Failure::with_message(
+            FailureCode::TlsHandshakeFailed,
+            format!("TLS handshake failed on {addr}: {err}"),
+        ),
+    )
+}
+
+async fn connect_pinned_tls(
+    addr: SocketAddr,
+    fingerprint: &str,
+) -> std::result::Result<(TlsStream<TcpStream>, u64), DialError> {
+    let started = Instant::now();
+    let connector = tls::connector_for_fingerprint(fingerprint.to_string()).map_err(|e| DialError {
+        stage: DialStage::Tls,
+        failure: Failure::caused_by(FailureCode::TlsHandshakeFailed, e.as_ref()),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })?;
+
+    let tcp = tokio::time::timeout(PEER_PREAUTH_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .map_err(|_| DialError {
+            stage: DialStage::Tcp,
+            failure: Failure::with_message(
+                FailureCode::ConnectionTimeout,
+                format!("TCP connection to {addr} timed out"),
+            ),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })?
+        .map_err(|e| DialError {
+            stage: DialStage::Tcp,
+            failure: classify_tcp_error(addr, &e),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })?;
+
+    let tls_stream = tokio::time::timeout(PEER_PREAUTH_TIMEOUT, connector.connect(tls::server_name(), tcp))
+        .await
+        .map_err(|_| DialError {
+            stage: DialStage::Tls,
+            failure: Failure::with_message(
+                FailureCode::ConnectionTimeout,
+                format!("TLS handshake with {addr} timed out"),
+            ),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })?
+        .map_err(|e| {
+            let (stage, failure) = classify_tls_client_error(addr, &e);
+            DialError {
+                stage,
+                failure,
+                elapsed_ms: started.elapsed().as_millis() as u64,
             }
-            Err(_) => {
-                last_error = Some(Failure::with_message(
-                    FailureCode::ConnectionFailed,
-                    "preflight timed out",
-                ));
-                continue;
+        })?;
+
+    Ok((tls_stream, started.elapsed().as_millis() as u64))
+}
+
+struct PreflightProbeError {
+    attempt: AddressAttempt,
+    failure: Failure,
+    /// Authoritative protocol rejection returned by the fingerprint-verified initiator.
+    authoritative: bool,
+}
+
+struct PreflightOutcome {
+    addr: SocketAddr,
+    response: PeerPreflightResponse,
+    attempts: Vec<AddressAttempt>,
+    elapsed_ms: u64,
+}
+
+struct PreflightFailure {
+    failure: Failure,
+    stage: DialStage,
+    attempts: Vec<AddressAttempt>,
+    elapsed_ms: u64,
+}
+
+async fn probe_candidate(
+    addr: SocketAddr,
+    fp: String,
+    secret: String,
+    supported: Vec<String>,
+) -> std::result::Result<(SocketAddr, PeerPreflightResponse, AddressAttempt), PreflightProbeError> {
+    let started = Instant::now();
+    let kind = network::classify_ip(addr.ip());
+    let address = addr.to_string();
+
+    let (tls_stream, _) = match connect_pinned_tls(addr, &fp).await {
+        Ok(ok) => ok,
+        Err(err) => {
+            let (attempt, failure) = err.into_attempt(address, kind);
+            return Err(PreflightProbeError {
+                attempt,
+                failure,
+                authoritative: false,
+            });
+        }
+    };
+
+    let mut wire = framed_with_limit(tls_stream, PEER_PREAUTH_MAX_FRAME_BYTES);
+    let req_id = Uuid::new_v4().simple().to_string();
+    let request = PeerPreflightRequest {
+        invite_secret: secret,
+        peer_protocol_version: PEER_PROTOCOL_VERSION,
+        flint_version: env!("CARGO_PKG_VERSION").to_string(),
+        supported_capabilities: supported,
+    };
+    if let Err(err) = wire
+        .send(envelope(req_id, Payload::PeerPreflightRequest(request)))
+        .await
+    {
+        let failure = Failure::with_message(
+            FailureCode::ConnectionFailed,
+            format!("failed sending preflight to {address}: {err}"),
+        );
+        return Err(PreflightProbeError {
+            attempt: AddressAttempt {
+                address,
+                kind: kind as i32,
+                stage: DialStage::Auth as i32,
+                ok: false,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                error_code: Some(failure.code.clone()),
+                error_message: Some(failure.message.clone()),
+            },
+            failure,
+            authoritative: false,
+        });
+    }
+
+    let resp = match tokio::time::timeout(PEER_PREAUTH_TIMEOUT, read_envelope(&mut wire)).await {
+        Ok(Ok(env)) => env,
+        Ok(Err(err)) => {
+            let failure = Failure::with_message(
+                FailureCode::ConnectionFailed,
+                format!("failed reading preflight response from {address}: {err}"),
+            );
+            return Err(PreflightProbeError {
+                attempt: AddressAttempt {
+                    address,
+                    kind: kind as i32,
+                    stage: DialStage::Auth as i32,
+                    ok: false,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    error_code: Some(failure.code.clone()),
+                    error_message: Some(failure.message.clone()),
+                },
+                failure,
+                authoritative: false,
+            });
+        }
+        Err(_) => {
+            let failure = Failure::with_message(
+                FailureCode::ConnectionTimeout,
+                format!("preflight timed out on {address}"),
+            );
+            return Err(PreflightProbeError {
+                attempt: AddressAttempt {
+                    address,
+                    kind: kind as i32,
+                    stage: DialStage::Auth as i32,
+                    ok: false,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    error_code: Some(failure.code.clone()),
+                    error_message: Some(failure.message.clone()),
+                },
+                failure,
+                authoritative: false,
+            });
+        }
+    };
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    match resp.payload.unwrap() {
+        Payload::PeerPreflightResponse(ok) => Ok((
+            addr,
+            ok,
+            AddressAttempt {
+                address,
+                kind: kind as i32,
+                stage: DialStage::Auth as i32,
+                ok: true,
+                elapsed_ms,
+                error_code: None,
+                error_message: None,
+            },
+        )),
+        Payload::Failure(failure) => Err(PreflightProbeError {
+            attempt: AddressAttempt {
+                address,
+                kind: kind as i32,
+                stage: DialStage::Auth as i32,
+                ok: false,
+                elapsed_ms,
+                error_code: Some(failure.code.clone()),
+                error_message: Some(failure.message.clone()),
+            },
+            failure,
+            authoritative: true,
+        }),
+        _ => {
+            let failure = Failure::with_message(FailureCode::InternalError, "unexpected preflight response");
+            Err(PreflightProbeError {
+                attempt: AddressAttempt {
+                    address,
+                    kind: kind as i32,
+                    stage: DialStage::Auth as i32,
+                    ok: false,
+                    elapsed_ms,
+                    error_code: Some(failure.code.clone()),
+                    error_message: Some(failure.message.clone()),
+                },
+                failure,
+                authoritative: true,
+            })
+        }
+    }
+}
+
+fn failure_signal_rank(code: &str) -> u8 {
+    match code {
+        "invite_invalid" | "invite_expired" | "incompatible_peer" => 0,
+        "tls_identity_mismatch" => 1,
+        "tls_handshake_failed" => 2,
+        "connection_refused" => 3,
+        "connection_timeout" => 4,
+        "address_policy_blocked" => 5,
+        "connection_failed" => 6,
+        _ => 7,
+    }
+}
+
+fn stage_label(stage: DialStage) -> &'static str {
+    match stage {
+        DialStage::Filter => "filter",
+        DialStage::Tcp => "tcp",
+        DialStage::Tls => "tls",
+        DialStage::Identity => "identity",
+        DialStage::Auth => "auth",
+    }
+}
+
+fn format_attempts_summary(attempts: &[AddressAttempt]) -> String {
+    attempts
+        .iter()
+        .map(|attempt| {
+            let stage = stage_label(attempt.stage());
+            if attempt.ok {
+                format!("{} [{stage}, {}ms]: ok", attempt.address, attempt.elapsed_ms)
+            } else {
+                let code = attempt.error_code.as_deref().unwrap_or("error");
+                format!("{} [{stage}, {}ms]: {code}", attempt.address, attempt.elapsed_ms)
             }
-        };
-        match resp.payload.unwrap() {
-            Payload::PeerPreflightResponse(ok) => return Ok((addr, ok)),
-            Payload::Failure(failure) => return Err(failure),
-            _ => {
-                return Err(Failure::with_message(
-                    FailureCode::InternalError,
-                    "unexpected preflight response",
-                ));
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn collect_ordered_attempts(slots: Vec<Option<AddressAttempt>>) -> Vec<AddressAttempt> {
+    slots.into_iter().flatten().collect()
+}
+
+/// Races all allowed candidate addresses in Happy Eyeballs style, recording structured per-address
+/// attempt stages, latency, and fine-grained error codes instead of retaining only the last error.
+async fn preflight_over_candidates(payload: &InvitePayload) -> std::result::Result<PreflightOutcome, PreflightFailure> {
+    let started = Instant::now();
+    let supported = default_capabilities();
+    let mut attempt_slots: Vec<Option<AddressAttempt>> = vec![None; payload.addrs.len()];
+    let mut dial_queue: VecDeque<(usize, SocketAddr)> = VecDeque::new();
+    let mut best_failure: Option<(u8, DialStage, Failure)> = None;
+
+    let mut consider_failure = |stage: DialStage, failure: Failure| {
+        let rank = failure_signal_rank(&failure.code);
+        if best_failure.as_ref().is_none_or(|(best_rank, _, _)| rank < *best_rank) {
+            best_failure = Some((rank, stage, failure));
+        }
+    };
+
+    for (idx, raw) in payload.addrs.iter().enumerate() {
+        match parse_peer_addr_checked(raw) {
+            Ok(addr) => dial_queue.push_back((idx, addr)),
+            Err(PeerAddressError::PolicyBlocked { ip }) => {
+                let failure = Failure::with_message(
+                    FailureCode::AddressPolicyBlocked,
+                    format!("{raw} is outside allowed private or Tailscale network ranges"),
+                );
+                attempt_slots[idx] = Some(AddressAttempt {
+                    address: raw.clone(),
+                    kind: network::classify_ip(ip) as i32,
+                    stage: DialStage::Filter as i32,
+                    ok: false,
+                    elapsed_ms: 0,
+                    error_code: Some(failure.code.clone()),
+                    error_message: Some(failure.message.clone()),
+                });
+                consider_failure(DialStage::Filter, failure);
+            }
+            Err(err) => {
+                let failure = Failure::with_message(FailureCode::InviteInvalid, err.to_string());
+                attempt_slots[idx] = Some(AddressAttempt {
+                    address: raw.clone(),
+                    kind: NetworkAddressKind::Unknown as i32,
+                    stage: DialStage::Filter as i32,
+                    ok: false,
+                    elapsed_ms: 0,
+                    error_code: Some(failure.code.clone()),
+                    error_message: Some(failure.message.clone()),
+                });
+                consider_failure(DialStage::Filter, failure);
             }
         }
     }
-    Err(last_error
-        .unwrap_or_else(|| Failure::with_message(FailureCode::ConnectionFailed, "cannot reach any invite address")))
+
+    if dial_queue.is_empty() {
+        let attempts = collect_ordered_attempts(attempt_slots);
+        let (_, stage, primary) = best_failure.unwrap_or_else(|| {
+            (
+                u8::MAX,
+                DialStage::Filter,
+                Failure::with_message(FailureCode::ConnectionFailed, "no candidate addresses in invite"),
+            )
+        });
+        let failure = Failure {
+            code: primary.code,
+            message: format!("{} ({})", primary.message, format_attempts_summary(&attempts)),
+        };
+        return Err(PreflightFailure {
+            failure,
+            stage,
+            attempts,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        });
+    }
+
+    let mut in_flight = JoinSet::new();
+    let launch_next = |queue: &mut VecDeque<(usize, SocketAddr)>, set: &mut JoinSet<_>| -> bool {
+        if let Some((idx, addr)) = queue.pop_front() {
+            let fp = payload.fp.clone();
+            let secret = payload.secret.clone();
+            let caps = supported.clone();
+            set.spawn(async move { (idx, probe_candidate(addr, fp, secret, caps).await) });
+            true
+        } else {
+            false
+        }
+    };
+
+    // Launch the highest-priority candidate immediately.
+    launch_next(&mut dial_queue, &mut in_flight);
+    let stagger = tokio::time::sleep(HAPPY_EYEBALLS_STAGGER);
+    tokio::pin!(stagger);
+
+    while !in_flight.is_empty() || !dial_queue.is_empty() {
+        let has_more = !dial_queue.is_empty();
+        tokio::select! {
+            _ = &mut stagger, if has_more => {
+                launch_next(&mut dial_queue, &mut in_flight);
+                stagger.as_mut().reset(Instant::now() + HAPPY_EYEBALLS_STAGGER);
+            }
+            joined = in_flight.join_next(), if !in_flight.is_empty() => {
+                let Some(joined) = joined else {
+                    break;
+                };
+                match joined {
+                    Ok((idx, Ok((addr, response, attempt)))) => {
+                        attempt_slots[idx] = Some(attempt);
+                        in_flight.abort_all();
+                        let attempts = collect_ordered_attempts(attempt_slots);
+                        return Ok(PreflightOutcome {
+                            addr,
+                            response,
+                            attempts,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                        });
+                    }
+                    Ok((idx, Err(probe_err))) => {
+                        let stage = probe_err.attempt.stage();
+                        attempt_slots[idx] = Some(probe_err.attempt);
+                        if probe_err.authoritative {
+                            in_flight.abort_all();
+                            let attempts = collect_ordered_attempts(attempt_slots);
+                            return Err(PreflightFailure {
+                                failure: probe_err.failure,
+                                stage,
+                                attempts,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                            });
+                        }
+                        consider_failure(stage, probe_err.failure);
+                        // Fast failure: immediately launch the next queued candidate instead of waiting.
+                        if launch_next(&mut dial_queue, &mut in_flight) {
+                            stagger.as_mut().reset(Instant::now() + HAPPY_EYEBALLS_STAGGER);
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
+    let attempts = collect_ordered_attempts(attempt_slots);
+    let (_, stage, primary) = best_failure.unwrap_or_else(|| {
+        (
+            u8::MAX,
+            DialStage::Tcp,
+            Failure::with_message(FailureCode::ConnectionFailed, "cannot reach any invite address"),
+        )
+    });
+    let summary = format_attempts_summary(&attempts);
+    let message = if attempts.len() > 1 {
+        format!("all {} addresses failed: {summary}", attempts.len())
+    } else if !summary.is_empty() {
+        format!("{} ({summary})", primary.message)
+    } else {
+        primary.message
+    };
+    Err(PreflightFailure {
+        failure: Failure {
+            code: primary.code,
+            message,
+        },
+        stage,
+        attempts,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
 }
 
-pub(crate) async fn inspect_invite(invite_uri: &str) -> std::result::Result<InspectRemoteInviteResponse, Failure> {
-    let payload = decode_invite(invite_uri).map_err(|e| Failure::caused_by(FailureCode::InviteInvalid, e.as_ref()))?;
-    let (addr, preflight) = preflight_over_candidates(&payload).await?;
-    Ok(InspectRemoteInviteResponse {
-        peer_id: preflight.peer_id,
-        initiator_name: preflight.initiator_name,
-        initiator_flint_version: preflight.initiator_flint_version,
-        expires_at: preflight.expires_at,
-        capabilities: preflight.requested_capabilities,
-        selected_address: addr.to_string(),
-        fingerprint: payload.fp,
-    })
+pub(crate) async fn inspect_invite(
+    backend: &BackendHandle,
+    invite_uri: &str,
+) -> std::result::Result<InspectRemoteInviteResponse, Failure> {
+    let payload = decode_invite_envelope(invite_uri).map_err(|e| {
+        let failure = Failure::caused_by(FailureCode::InviteInvalid, e.as_ref());
+        backend.0.peers.record_diagnostic(
+            backend,
+            RemoteDiagnosticEvent {
+                timestamp: iso_now(),
+                operation: "dial".into(),
+                peer_id: None,
+                remote_address: None,
+                stage: DialStage::Filter as i32,
+                ok: false,
+                elapsed_ms: 0,
+                error_code: Some(failure.code.clone()),
+                summary: failure.message.clone(),
+                attempts: Vec::new(),
+            },
+        );
+        failure
+    })?;
+
+    match preflight_over_candidates(&payload).await {
+        Ok(outcome) => {
+            let selected_address = outcome.addr.to_string();
+            let pending = PendingInboundInvite {
+                invite_uri: invite_uri.trim().to_string(),
+                peer_id: outcome.response.peer_id.clone(),
+                initiator_name: outcome.response.initiator_name.clone(),
+                initiator_flint_version: outcome.response.initiator_flint_version.clone(),
+                expires_at: outcome.response.expires_at.clone(),
+                capabilities: outcome.response.requested_capabilities.clone(),
+                selected_address: selected_address.clone(),
+                fingerprint: payload.fp.clone(),
+                attempts: outcome.attempts.clone(),
+                inspected_at: iso_now(),
+            };
+            {
+                let mut store = backend.0.peers.store.lock().unwrap();
+                store.set_pending_inbound(pending);
+                store.record_diagnostic(RemoteDiagnosticEvent {
+                    timestamp: iso_now(),
+                    operation: "dial".into(),
+                    peer_id: Some(outcome.response.peer_id.clone()),
+                    remote_address: Some(selected_address.clone()),
+                    stage: DialStage::Auth as i32,
+                    ok: true,
+                    elapsed_ms: outcome.elapsed_ms,
+                    error_code: None,
+                    summary: format!("preflight succeeded via {selected_address} ({}ms)", outcome.elapsed_ms),
+                    attempts: outcome.attempts.clone(),
+                });
+            }
+            backend.notify(&[StateTopic::Peers]);
+
+            Ok(InspectRemoteInviteResponse {
+                peer_id: outcome.response.peer_id,
+                initiator_name: outcome.response.initiator_name,
+                initiator_flint_version: outcome.response.initiator_flint_version,
+                expires_at: outcome.response.expires_at,
+                capabilities: outcome.response.requested_capabilities,
+                selected_address,
+                fingerprint: payload.fp,
+                attempts: outcome.attempts,
+            })
+        }
+        Err(err) => {
+            backend.0.peers.record_diagnostic(
+                backend,
+                RemoteDiagnosticEvent {
+                    timestamp: iso_now(),
+                    operation: "dial".into(),
+                    peer_id: None,
+                    remote_address: None,
+                    stage: err.stage as i32,
+                    ok: false,
+                    elapsed_ms: err.elapsed_ms,
+                    error_code: Some(err.failure.code.clone()),
+                    summary: err.failure.message.clone(),
+                    attempts: err.attempts,
+                },
+            );
+            Err(err.failure)
+        }
+    }
 }
 
 /// Atomically claims B's unique inbound slot, runs Preflight -> Pair on a single selected address ->
 /// initial PeerConnect, and starts the background maintainer loop.
+/// When `req.invite` is empty, joins the backend-held `pending_inbound` invite.
 pub(crate) async fn join_session(
     backend: &BackendHandle,
     req: JoinRemoteSessionRequest,
 ) -> std::result::Result<PeerSessionInfo, Failure> {
-    let payload = decode_invite(&req.invite).map_err(|e| Failure::caused_by(FailureCode::InviteInvalid, e.as_ref()))?;
+    let (invite_uri, expected_peer_id, accepted_capabilities) = if req.invite.trim().is_empty() {
+        let pending = backend
+            .0
+            .peers
+            .store
+            .lock()
+            .unwrap()
+            .pending_inbound
+            .clone()
+            .ok_or_else(|| {
+                Failure::with_message(
+                    FailureCode::InviteInvalid,
+                    "no pending remote invite to approve; inspect an invite first",
+                )
+            })?;
+        if let Some(expected) = req.expected_peer_id.as_deref().filter(|id| !id.is_empty()) {
+            if expected != pending.peer_id {
+                return Err(Failure::with_message(
+                    FailureCode::IncompatiblePeer,
+                    "pending invite changed; review the current invite before approving",
+                ));
+            }
+        }
+        let caps = if req.accepted_capabilities.is_empty() {
+            pending.capabilities
+        } else {
+            req.accepted_capabilities
+        };
+        (pending.invite_uri, Some(pending.peer_id), caps)
+    } else {
+        (req.invite, req.expected_peer_id, req.accepted_capabilities)
+    };
+
+    let payload = decode_invite_envelope(&invite_uri).map_err(|e| {
+        let failure = Failure::caused_by(FailureCode::InviteInvalid, e.as_ref());
+        backend.0.peers.record_diagnostic(
+            backend,
+            RemoteDiagnosticEvent {
+                timestamp: iso_now(),
+                operation: "dial".into(),
+                peer_id: expected_peer_id.clone(),
+                remote_address: None,
+                stage: DialStage::Filter as i32,
+                ok: false,
+                elapsed_ms: 0,
+                error_code: Some(failure.code.clone()),
+                summary: failure.message.clone(),
+                attempts: Vec::new(),
+            },
+        );
+        failure
+    })?;
     let helper_node_name = if req.node_name.trim().is_empty() {
         backend.0.shell.node_name().to_string()
     } else {
@@ -137,6 +685,7 @@ pub(crate) async fn join_session(
         payload.fp.clone(),
         shutdown.clone(),
     )?;
+    backend.notify(&[StateTopic::Peers]);
 
     let result = tokio::select! {
         biased;
@@ -146,14 +695,15 @@ pub(crate) async fn join_session(
             slot_id,
             payload,
             helper_node_name,
-            req.expected_peer_id,
-            req.accepted_capabilities,
+            expected_peer_id,
+            accepted_capabilities,
             shutdown.clone(),
         ) => res,
     };
     if result.is_err() {
         // Release ONLY our own reservation slot on any failure (including Pair-succeeded / Connect-failed).
         backend.0.peers.store.lock().unwrap().release_inbound_if_slot(slot_id);
+        backend.notify(&[StateTopic::Peers]);
     }
     result
 }
@@ -168,7 +718,29 @@ async fn join_inner(
     shutdown: CancellationToken,
 ) -> std::result::Result<PeerSessionInfo, Failure> {
     // 1. Preflight to select a single reachable, fingerprint-verified address.
-    let (selected_addr, preflight) = preflight_over_candidates(&payload).await?;
+    let outcome = match preflight_over_candidates(&payload).await {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            backend.0.peers.record_diagnostic(
+                backend,
+                RemoteDiagnosticEvent {
+                    timestamp: iso_now(),
+                    operation: "dial".into(),
+                    peer_id: expected_peer_id,
+                    remote_address: None,
+                    stage: err.stage as i32,
+                    ok: false,
+                    elapsed_ms: err.elapsed_ms,
+                    error_code: Some(err.failure.code.clone()),
+                    summary: err.failure.message.clone(),
+                    attempts: err.attempts,
+                },
+            );
+            return Err(err.failure);
+        }
+    };
+    let selected_addr = outcome.addr;
+    let preflight = outcome.response;
     if let Some(expected) = expected_peer_id {
         if !expected.is_empty() && expected != preflight.peer_id {
             return Err(Failure::with_message(
@@ -196,7 +768,30 @@ async fn join_inner(
     };
 
     // 2. Pair strictly against `selected_addr` over pinned TLS 1.3.
-    let pair_stream = connect_pinned_tls(selected_addr, &payload.fp).await?;
+    let pair_started = Instant::now();
+    let (pair_stream, _) = match connect_pinned_tls(selected_addr, &payload.fp).await {
+        Ok(ok) => ok,
+        Err(err) => {
+            let (attempt, failure) =
+                err.into_attempt(selected_addr.to_string(), network::classify_ip(selected_addr.ip()));
+            backend.0.peers.record_diagnostic(
+                backend,
+                RemoteDiagnosticEvent {
+                    timestamp: iso_now(),
+                    operation: "dial".into(),
+                    peer_id: Some(preflight.peer_id.clone()),
+                    remote_address: Some(selected_addr.to_string()),
+                    stage: attempt.stage,
+                    ok: false,
+                    elapsed_ms: attempt.elapsed_ms,
+                    error_code: Some(failure.code.clone()),
+                    summary: format!("pairing dial failed: {}", failure.message),
+                    attempts: vec![attempt],
+                },
+            );
+            return Err(failure);
+        }
+    };
     let mut pair_wire = framed_with_limit(pair_stream, PEER_PREAUTH_MAX_FRAME_BYTES);
     let pair_req_id = Uuid::new_v4().simple().to_string();
     pair_wire
@@ -214,11 +809,28 @@ async fn join_inner(
         .map_err(|e| Failure::caused_by(FailureCode::ConnectionFailed, &e))?;
     let pair_env = tokio::time::timeout(PEER_PREAUTH_TIMEOUT, read_envelope(&mut pair_wire))
         .await
-        .map_err(|_| Failure::with_message(FailureCode::ConnectionFailed, "pairing timed out"))?
+        .map_err(|_| Failure::with_message(FailureCode::ConnectionTimeout, "pairing timed out"))?
         .map_err(|e| Failure::caused_by(FailureCode::ConnectionFailed, &e))?;
     let pair_resp = match pair_env.payload.unwrap() {
         Payload::PeerPairResponse(resp) => resp,
-        Payload::Failure(failure) => return Err(failure),
+        Payload::Failure(failure) => {
+            backend.0.peers.record_diagnostic(
+                backend,
+                RemoteDiagnosticEvent {
+                    timestamp: iso_now(),
+                    operation: "dial".into(),
+                    peer_id: Some(preflight.peer_id.clone()),
+                    remote_address: Some(selected_addr.to_string()),
+                    stage: DialStage::Auth as i32,
+                    ok: false,
+                    elapsed_ms: pair_started.elapsed().as_millis() as u64,
+                    error_code: Some(failure.code.clone()),
+                    summary: format!("pairing rejected: {}", failure.message),
+                    attempts: outcome.attempts,
+                },
+            );
+            return Err(failure);
+        }
         _ => {
             return Err(Failure::with_message(
                 FailureCode::InternalError,
@@ -250,7 +862,7 @@ async fn join_inner(
     )?;
 
     // 4. Perform the first persistent PeerConnect synchronously so `join` returns Connected.
-    let (wire, conn_gen) = open_and_authenticate_connection(
+    let (wire, conn_gen, connect_ms) = match open_and_authenticate_connection(
         backend,
         slot_id,
         selected_addr,
@@ -261,7 +873,46 @@ async fn join_inner(
         false,
         0,
     )
-    .await?;
+    .await
+    {
+        Ok(ok) => ok,
+        Err(err) => {
+            let (attempt, failure) =
+                err.into_attempt(selected_addr.to_string(), network::classify_ip(selected_addr.ip()));
+            backend.0.peers.record_diagnostic(
+                backend,
+                RemoteDiagnosticEvent {
+                    timestamp: iso_now(),
+                    operation: "dial".into(),
+                    peer_id: Some(pair_resp.peer_id.clone()),
+                    remote_address: Some(selected_addr.to_string()),
+                    stage: attempt.stage,
+                    ok: false,
+                    elapsed_ms: attempt.elapsed_ms,
+                    error_code: Some(failure.code.clone()),
+                    summary: format!("initial connect failed: {}", failure.message),
+                    attempts: vec![attempt],
+                },
+            );
+            return Err(failure);
+        }
+    };
+
+    backend.0.peers.record_diagnostic(
+        backend,
+        RemoteDiagnosticEvent {
+            timestamp: iso_now(),
+            operation: "dial".into(),
+            peer_id: Some(pair_resp.peer_id.clone()),
+            remote_address: Some(selected_addr.to_string()),
+            stage: DialStage::Auth as i32,
+            ok: true,
+            elapsed_ms: outcome.elapsed_ms + connect_ms,
+            error_code: None,
+            summary: format!("connected to {} via {selected_addr}", preflight.initiator_name),
+            attempts: outcome.attempts,
+        },
+    );
 
     let info = {
         let store = backend.0.peers.store.lock().unwrap();
@@ -293,8 +944,9 @@ async fn open_and_authenticate_connection(
     helper_node_name: &str,
     paused: bool,
     pause_revision: u64,
-) -> std::result::Result<(ClientPeerWire, u64), Failure> {
-    let tls_stream = connect_pinned_tls(addr, fingerprint).await?;
+) -> std::result::Result<(ClientPeerWire, u64, u64), DialError> {
+    let started = Instant::now();
+    let (tls_stream, _) = connect_pinned_tls(addr, fingerprint).await?;
     let mut wire = framed_with_limit(tls_stream, PEER_PREAUTH_MAX_FRAME_BYTES);
     let req_id = Uuid::new_v4().simple().to_string();
     wire.send(envelope(
@@ -308,12 +960,24 @@ async fn open_and_authenticate_connection(
         }),
     ))
     .await
-    .map_err(|e| Failure::caused_by(FailureCode::ConnectionFailed, &e))?;
+    .map_err(|e| DialError {
+        stage: DialStage::Auth,
+        failure: Failure::caused_by(FailureCode::ConnectionFailed, &e),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })?;
 
     let resp = tokio::time::timeout(PEER_PREAUTH_TIMEOUT, read_envelope(&mut wire))
         .await
-        .map_err(|_| Failure::with_message(FailureCode::ConnectionFailed, "peer connect timed out"))?
-        .map_err(|e| Failure::caused_by(FailureCode::ConnectionFailed, &e))?;
+        .map_err(|_| DialError {
+            stage: DialStage::Auth,
+            failure: Failure::with_message(FailureCode::ConnectionTimeout, "peer connect timed out"),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })?
+        .map_err(|e| DialError {
+            stage: DialStage::Auth,
+            failure: Failure::caused_by(FailureCode::ConnectionFailed, &e),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })?;
 
     match resp.payload.unwrap() {
         Payload::PeerConnected(_) => {
@@ -325,14 +989,24 @@ async fn open_and_authenticate_connection(
                 .store
                 .lock()
                 .unwrap()
-                .commit_inbound_connect(slot_id, peer_id, conn_gen)?;
-            Ok((wire, conn_gen))
+                .commit_inbound_connect(slot_id, peer_id, conn_gen)
+                .map_err(|failure| DialError {
+                    stage: DialStage::Auth,
+                    failure,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                })?;
+            Ok((wire, conn_gen, started.elapsed().as_millis() as u64))
         }
-        Payload::Failure(failure) => Err(failure),
-        _ => Err(Failure::with_message(
-            FailureCode::InternalError,
-            "unexpected peer connect response",
-        )),
+        Payload::Failure(failure) => Err(DialError {
+            stage: DialStage::Auth,
+            failure,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        }),
+        _ => Err(DialError {
+            stage: DialStage::Auth,
+            failure: Failure::with_message(FailureCode::InternalError, "unexpected peer connect response"),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        }),
     }
 }
 
@@ -358,6 +1032,7 @@ async fn maintain_inbound_connection(
             ) else {
                 return;
             };
+            backend.notify(&[StateTopic::Peers]);
             let _ = backend.0.shell.terminate_owner(&peer_id);
         }
 
@@ -406,19 +1081,56 @@ async fn maintain_inbound_connection(
             )
             .await
             {
-                Ok((wire, conn_gen)) => {
-                    backend.0.peers.store.lock().unwrap().record_activity(
-                        "session",
-                        &peer_id,
-                        "reconnected",
-                        format!("reconnected to {addr}"),
-                    );
+                Ok((wire, conn_gen, elapsed_ms)) => {
+                    let kind = network::classify_ip(addr.ip());
+                    {
+                        let mut store = backend.0.peers.store.lock().unwrap();
+                        store.record_activity("session", &peer_id, "reconnected", format!("reconnected to {addr}"));
+                        store.record_diagnostic(RemoteDiagnosticEvent {
+                            timestamp: iso_now(),
+                            operation: "reconnect".into(),
+                            peer_id: Some(peer_id.clone()),
+                            remote_address: Some(addr.to_string()),
+                            stage: DialStage::Auth as i32,
+                            ok: true,
+                            elapsed_ms,
+                            error_code: None,
+                            summary: format!("reconnected to {addr} ({elapsed_ms}ms)"),
+                            attempts: vec![AddressAttempt {
+                                address: addr.to_string(),
+                                kind: kind as i32,
+                                stage: DialStage::Auth as i32,
+                                ok: true,
+                                elapsed_ms,
+                                error_code: None,
+                                error_message: None,
+                            }],
+                        });
+                    }
+                    backend.notify(&[StateTopic::Peers]);
                     current = Some((wire, conn_gen));
                     break;
                 }
-                Err(failure)
-                    if failure.is(FailureCode::PeerClosed) || failure.is(FailureCode::PeerCredentialInvalid) =>
+                Err(err)
+                    if err.failure.is(FailureCode::PeerClosed)
+                        || err.failure.is(FailureCode::PeerCredentialInvalid) =>
                 {
+                    let (attempt, failure) = err.into_attempt(addr.to_string(), network::classify_ip(addr.ip()));
+                    backend.0.peers.record_diagnostic(
+                        &backend,
+                        RemoteDiagnosticEvent {
+                            timestamp: iso_now(),
+                            operation: "reconnect".into(),
+                            peer_id: Some(peer_id.clone()),
+                            remote_address: Some(addr.to_string()),
+                            stage: attempt.stage,
+                            ok: false,
+                            elapsed_ms: attempt.elapsed_ms,
+                            error_code: Some(failure.code.clone()),
+                            summary: format!("reconnect rejected by initiator: {}", failure.message),
+                            attempts: vec![attempt],
+                        },
+                    );
                     // Authenticated revocation from pinned A: stop immediately without waiting 2m.
                     let _ = backend
                         .0
@@ -427,8 +1139,40 @@ async fn maintain_inbound_connection(
                         .await;
                     return;
                 }
-                Err(_) => {
-                    // Transport / transient error: keep retrying until offline_deadline (never extend it).
+                Err(err) => {
+                    // Record every reconnect failure so diagnostics remain visible instead of swallowing errors.
+                    let (attempt, failure) = err.into_attempt(addr.to_string(), network::classify_ip(addr.ip()));
+                    {
+                        let mut store = backend.0.peers.store.lock().unwrap();
+                        store.record_activity(
+                            "reconnect",
+                            &peer_id,
+                            &failure.code,
+                            format!(
+                                "reconnect to {addr} failed at {} ({}ms): {}",
+                                stage_label(attempt.stage()),
+                                attempt.elapsed_ms,
+                                failure.message
+                            ),
+                        );
+                        store.record_diagnostic(RemoteDiagnosticEvent {
+                            timestamp: iso_now(),
+                            operation: "reconnect".into(),
+                            peer_id: Some(peer_id.clone()),
+                            remote_address: Some(addr.to_string()),
+                            stage: attempt.stage,
+                            ok: false,
+                            elapsed_ms: attempt.elapsed_ms,
+                            error_code: Some(failure.code.clone()),
+                            summary: format!(
+                                "reconnect failed at {}: {}",
+                                stage_label(attempt.stage()),
+                                failure.message
+                            ),
+                            attempts: vec![attempt],
+                        });
+                    }
+                    backend.notify(&[StateTopic::Peers]);
                     backoff = (backoff * 2).min(Duration::from_secs(15));
                 }
             }
@@ -559,7 +1303,8 @@ async fn handle_incoming_rpc(
             let reply = match auth {
                 Ok(_) => {
                     let res = command.execute_local(&backend).await;
-                    if counts_as_activity || audit.is_some() {
+                    let recorded_audit = audit.is_some();
+                    if counts_as_activity || recorded_audit {
                         let mut store = backend.0.peers.store.lock().unwrap();
                         if counts_as_activity {
                             store.finish_inbound_op(conn_gen, res.is_ok());
@@ -567,6 +1312,9 @@ async fn handle_incoming_rpc(
                         if let Some((action, target, detail)) = audit {
                             store.record_activity(action, target, if res.is_ok() { "ok" } else { "failed" }, detail);
                         }
+                    }
+                    if recorded_audit {
+                        backend.notify(&[StateTopic::Peers]);
                     }
                     res.unwrap_or_else(Payload::Failure)
                 }
@@ -611,6 +1359,7 @@ async fn handle_incoming_rpc(
                     store.finish_inbound_op(conn_gen, false);
                     store.record_activity("exec", target_id, "rejected", failure.message.clone());
                 }
+                backend.notify(&[StateTopic::Peers]);
                 let _ = channel.send_rpc(envelope(request_id, Payload::Failure(failure))).await;
                 return;
             }
@@ -621,6 +1370,7 @@ async fn handle_incoming_rpc(
                 "started",
                 format!("executing on {target_id}"),
             );
+            backend.notify(&[StateTopic::Peers]);
 
             let mut completed_run = false;
             while let Some(event) = rx.recv().await {
@@ -652,6 +1402,7 @@ async fn handle_incoming_rpc(
                                 .map(|e| e.message.clone())
                                 .unwrap_or_else(|| "completed".into()),
                         );
+                        backend.notify(&[StateTopic::Peers]);
                         if still_forwarding {
                             let _ = channel
                                 .send_rpc(envelope(
@@ -727,6 +1478,7 @@ fn split_utf8_chunks(mut s: &str, max_bytes: usize) -> Vec<&str> {
 /// then notifies A with the new pause revision.
 pub(crate) async fn set_paused(backend: &BackendHandle, paused: bool) -> std::result::Result<PeerSessionInfo, Failure> {
     let (info, peer_id, channel, rev) = backend.0.peers.store.lock().unwrap().set_inbound_paused(paused)?;
+    backend.notify(&[StateTopic::Peers]);
 
     // On pause, immediately terminate remote-owned Shell subprocess trees on B.
     if paused {

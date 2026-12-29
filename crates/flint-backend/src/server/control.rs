@@ -4,6 +4,9 @@ pub(super) async fn connection(backend: BackendHandle, socket: TcpStream) -> Res
     let (mut wire, request) = first_message(socket, FIRST_MESSAGE_TIMEOUT).await?;
     let id = request.request_id;
     let payload = request.payload.unwrap();
+    if matches!(payload, Payload::SubscribeStateRequest(_)) {
+        return subscribe_state(backend, wire, id).await;
+    }
     if let Payload::ExecuteRequest(request) = payload {
         let detach = request.detach;
         let timeout_ms = request.timeout_ms;
@@ -81,6 +84,7 @@ async fn dispatch(backend: &BackendHandle, request: Payload) -> Result<Payload, 
         Payload::DetachRequest(req) => Payload::DetachResponse(apps::detach(backend, req).await?),
         Payload::StartWorkflowRequest(req) => {
             let workflow_id = backend.0.store.create(req.name, req.description)?;
+            backend.notify(&[StateTopic::Workflows]);
             Payload::StartWorkflowResponse(StartWorkflowResponse { workflow_id })
         }
         Payload::ListWorkflowsRequest(_) => Payload::ListWorkflowsResponse(ListWorkflowsResponse {
@@ -107,18 +111,23 @@ async fn dispatch(backend: &BackendHandle, request: Payload) -> Result<Payload, 
         Payload::WaitForPeerRequest(req) => Payload::WaitForPeerResponse(WaitForPeerResponse {
             peer: Some(backend.0.peers.wait_for_peer(req.peer_id, req.timeout_ms).await?),
         }),
-        Payload::ListPeersRequest(_) => Payload::ListPeersResponse(backend.0.peers.list_peers()),
+        Payload::ListPeersRequest(_) => Payload::ListPeersResponse(Box::new(backend.0.peers.list_peers(backend))),
         Payload::RevokePeerRequest(req) => Payload::RevokePeerResponse(RevokePeerResponse {
             peer: Some(
                 backend
                     .0
                     .peers
-                    .close_outbound_peer(&req.peer_id, "revoked_by_initiator")
+                    .close_outbound_peer(backend, &req.peer_id, "revoked_by_initiator")
                     .await?,
             ),
         }),
         Payload::InspectRemoteInviteRequest(req) => {
-            Payload::InspectRemoteInviteResponse(peer::helper::inspect_invite(&req.invite).await?)
+            Payload::InspectRemoteInviteResponse(peer::helper::inspect_invite(backend, &req.invite).await?)
+        }
+        Payload::CancelPendingInboundRequest(_) => {
+            Payload::CancelPendingInboundResponse(CancelPendingInboundResponse {
+                cancelled: backend.0.peers.cancel_pending_inbound(backend),
+            })
         }
         Payload::JoinRemoteSessionRequest(req) => Payload::JoinRemoteSessionResponse(JoinRemoteSessionResponse {
             session: Some(peer::helper::join_session(backend, req).await?),
@@ -142,4 +151,41 @@ async fn dispatch(backend: &BackendHandle, request: Payload) -> Result<Payload, 
         }),
         _ => return Err(Failure::new(FailureCode::UnknownRequest)),
     })
+}
+
+async fn subscribe_state(backend: BackendHandle, mut wire: Wire, request_id: String) -> Result<()> {
+    let (initial_revision, mut rx) = backend.0.events.subscribe();
+    wire.send(envelope(
+        request_id.clone(),
+        Payload::StateChangedEvent(StateChangedEvent {
+            revision: initial_revision,
+            topics: vec![StateTopic::All as i32],
+        }),
+    ))
+    .await?;
+
+    loop {
+        tokio::select! {
+            _ = backend.0.shutdown.cancelled() => break,
+            recv = rx.recv() => {
+                let event = match recv {
+                    Ok(event) => event,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => StateChangedEvent {
+                        revision: backend.0.events.current_revision(),
+                        topics: vec![StateTopic::All as i32],
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                if wire
+                    .send(envelope(request_id.clone(), Payload::StateChangedEvent(event)))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            _ = read_envelope(&mut wire) => break,
+        }
+    }
+    Ok(())
 }

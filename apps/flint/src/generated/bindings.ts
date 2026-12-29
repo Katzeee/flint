@@ -17,13 +17,14 @@ export const commands = {
 	bridgeToken: () => __TAURI_INVOKE<string>("bridge_token"),
 	appInfo: (pid: number, preview: boolean, nodeId: string | null) => __TAURI_INVOKE<GetAppInfoResponse_Serialize>("app_info", { pid, preview, nodeId }),
 	focusApp: (pid: number, nodeId: string | null) => __TAURI_INVOKE<null>("focus_app", { pid, nodeId }),
-	startBackend: () => __TAURI_INVOKE<PingResponse>("start_backend"),
+	startBackend: () => __TAURI_INVOKE<PingResponse_Serialize>("start_backend"),
 	stopBackend: () => __TAURI_INVOKE<BackendStopped>("stop_backend"),
 	nodes: () => __TAURI_INVOKE<NodeInfo_Serialize[]>("nodes"),
 	listPeers: () => __TAURI_INVOKE<ListPeersResponse_Serialize>("list_peers"),
 	createRemoteInvite: (name: string, ttlMs: number | null) => __TAURI_INVOKE<CreateRemoteInviteResponse>("create_remote_invite", { name, ttlMs }),
 	revokePeer: (peerId: string) => __TAURI_INVOKE<PeerSessionInfo_Serialize>("revoke_peer", { peerId }),
-	inspectRemoteInvite: (invite: string) => __TAURI_INVOKE<InspectRemoteInviteResponse>("inspect_remote_invite", { invite }),
+	inspectRemoteInvite: (invite: string) => __TAURI_INVOKE<InspectRemoteInviteResponse_Serialize>("inspect_remote_invite", { invite }),
+	cancelPendingInbound: () => __TAURI_INVOKE<boolean>("cancel_pending_inbound"),
 	joinRemoteSession: (invite: string, nodeName: string, expectedPeerId: string | null, acceptedCapabilities: string[]) => __TAURI_INVOKE<PeerSessionInfo_Serialize>("join_remote_session", { invite, nodeName, expectedPeerId, acceptedCapabilities }),
 	setInboundAssistPaused: (paused: boolean) => __TAURI_INVOKE<PeerSessionInfo_Serialize>("set_inbound_assist_paused", { paused }),
 	leaveInboundAssist: () => __TAURI_INVOKE<PeerSessionInfo_Serialize>("leave_inbound_assist"),
@@ -32,10 +33,34 @@ export const commands = {
 
 /** Events */
 export const events = {
+	backendStateChanged: makeEvent<BackendStateChanged>("backend-state-changed"),
 	desktopOpened: makeEvent<DesktopOpened>("desktop-opened"),
+	trayActionError: makeEvent<TrayActionError>("tray-action-error"),
 };
 
 /* Types */
+export type AddressAttempt = AddressAttempt_Serialize | AddressAttempt_Deserialize;
+
+export type AddressAttempt_Deserialize = {
+	address: string,
+	kind: NetworkAddressKind,
+	stage: DialStage,
+	ok: boolean,
+	elapsed_ms: number,
+	error_code: string | null,
+	error_message: string | null,
+};
+
+export type AddressAttempt_Serialize = {
+	address: string,
+	kind: NetworkAddressKind,
+	stage: DialStage,
+	ok: boolean,
+	elapsed_ms: number,
+	error_code?: string | null,
+	error_message?: string | null,
+};
+
 /**  A host application as listed: its registration, its discovered process, or both, joined by instance ID. */
 export type App = App_Serialize | App_Deserialize;
 
@@ -90,6 +115,12 @@ export type ApplicationInfo = {
 	state_dir: string,
 };
 
+export type BackendStateChanged = {
+	revision: number,
+	running: boolean,
+	topics: StateTopic[],
+};
+
 export type BackendStopped = {
 	stopped_pid: number | null,
 };
@@ -115,6 +146,9 @@ export type DetachResponse = {
 	/**  True when a Bridge or Companion was detached; false when already detached (idempotent). */
 	detached: boolean,
 };
+
+/**  Stage at which a peer connection attempt completed or failed. */
+export type DialStage = "filter" | "tcp" | "tls" | "identity" | "auth";
 
 export type ExecuteResponse = ExecuteResponse_Serialize | ExecuteResponse_Deserialize;
 
@@ -220,7 +254,9 @@ export type GetAppInfoResponse_Serialize = {
 	preview?: Preview_Serialize | null,
 };
 
-export type InspectRemoteInviteResponse = {
+export type InspectRemoteInviteResponse = InspectRemoteInviteResponse_Serialize | InspectRemoteInviteResponse_Deserialize;
+
+export type InspectRemoteInviteResponse_Deserialize = {
 	peer_id: string,
 	initiator_name: string,
 	initiator_flint_version: string,
@@ -228,6 +264,18 @@ export type InspectRemoteInviteResponse = {
 	capabilities: string[],
 	selected_address: string,
 	fingerprint: string,
+	attempts: AddressAttempt_Deserialize[],
+};
+
+export type InspectRemoteInviteResponse_Serialize = {
+	peer_id: string,
+	initiator_name: string,
+	initiator_flint_version: string,
+	expires_at: string,
+	capabilities: string[],
+	selected_address: string,
+	fingerprint: string,
+	attempts: AddressAttempt_Serialize[],
 };
 
 export type ListPeersResponse = ListPeersResponse_Serialize | ListPeersResponse_Deserialize;
@@ -236,17 +284,47 @@ export type ListPeersResponse_Deserialize = {
 	outbound: PeerSessionInfo_Deserialize[],
 	inbound: PeerSessionInfo_Deserialize | null,
 	recent_ended: PeerSessionInfo_Deserialize[],
+	pending_inbound: PendingInboundInviteInfo_Deserialize | null,
+	diagnostics: RemoteDiagnosticEvent_Deserialize[],
+	reachability: LocalReachability_Deserialize | null,
 };
 
 export type ListPeersResponse_Serialize = {
 	outbound: PeerSessionInfo_Serialize[],
 	inbound: PeerSessionInfo_Serialize | null,
 	recent_ended: PeerSessionInfo_Serialize[],
+	pending_inbound: PendingInboundInviteInfo_Serialize | null,
+	diagnostics: RemoteDiagnosticEvent_Serialize[],
+	reachability: LocalReachability_Serialize | null,
 };
 
-export type NetworkAddress = {
+export type LocalReachability = LocalReachability_Serialize | LocalReachability_Deserialize;
+
+export type LocalReachability_Deserialize = {
+	port: number,
+	addresses: NetworkAddress_Deserialize[],
+};
+
+export type LocalReachability_Serialize = {
+	port: number,
+	addresses: NetworkAddress_Serialize[],
+};
+
+export type NetworkAddress = NetworkAddress_Serialize | NetworkAddress_Deserialize;
+
+/**  Classification of a network address for reachability visibility and dial priority. */
+export type NetworkAddressKind = "unknown" | "lan" | "tailscale" | "virtual" | "loopback";
+
+export type NetworkAddress_Deserialize = {
 	interface: string,
 	address: string,
+	kind: NetworkAddressKind,
+};
+
+export type NetworkAddress_Serialize = {
+	interface: string,
+	address: string,
+	kind: NetworkAddressKind,
 };
 
 /**  Node and Peer remote assistance local control messages (loopback control endpoint only). */
@@ -290,6 +368,10 @@ export type PeerSessionInfo_Deserialize = {
 	last_activity_at: string | null,
 	end_reason: string | null,
 	remote_address: string | null,
+	/**  Full one-time invite URI while this outbound peer is Pending; cleared once paired or ended. */
+	invite: string | null,
+	fingerprint: string | null,
+	last_diagnostic: RemoteDiagnosticEvent_Deserialize | null,
 };
 
 export type PeerSessionInfo_Serialize = {
@@ -304,16 +386,56 @@ export type PeerSessionInfo_Serialize = {
 	last_activity_at?: string | null,
 	end_reason?: string | null,
 	remote_address?: string | null,
+	/**  Full one-time invite URI while this outbound peer is Pending; cleared once paired or ended. */
+	invite?: string | null,
+	fingerprint?: string | null,
+	last_diagnostic?: RemoteDiagnosticEvent_Serialize | null,
 };
 
 /**  Lifecycle states of a peer-to-peer remote assistance session. */
 export type PeerState = "pending" | "connecting" | "connected" | "paused" | "offline" | "closing" | "ended";
 
-export type PingResponse = {
+export type PendingInboundInviteInfo = PendingInboundInviteInfo_Serialize | PendingInboundInviteInfo_Deserialize;
+
+export type PendingInboundInviteInfo_Deserialize = {
+	peer_id: string,
+	initiator_name: string,
+	initiator_flint_version: string,
+	expires_at: string,
+	capabilities: string[],
+	selected_address: string,
+	fingerprint: string,
+	attempts: AddressAttempt_Deserialize[],
+	inspected_at: string,
+};
+
+export type PendingInboundInviteInfo_Serialize = {
+	peer_id: string,
+	initiator_name: string,
+	initiator_flint_version: string,
+	expires_at: string,
+	capabilities: string[],
+	selected_address: string,
+	fingerprint: string,
+	attempts: AddressAttempt_Serialize[],
+	inspected_at: string,
+};
+
+export type PingResponse = PingResponse_Serialize | PingResponse_Deserialize;
+
+export type PingResponse_Deserialize = {
 	ready: boolean,
 	pid: number,
 	/**  Where Bridges reach the backend; a wildcard listen address yields this machine's network addresses. */
-	bridge_addresses: NetworkAddress[],
+	bridge_addresses: NetworkAddress_Deserialize[],
+	bridge_port: number,
+};
+
+export type PingResponse_Serialize = {
+	ready: boolean,
+	pid: number,
+	/**  Where Bridges reach the backend; a wildcard listen address yields this machine's network addresses. */
+	bridge_addresses: NetworkAddress_Serialize[],
 	bridge_port: number,
 };
 
@@ -364,6 +486,34 @@ export type RemoteActivityEntry = {
 	summary: string,
 };
 
+export type RemoteDiagnosticEvent = RemoteDiagnosticEvent_Serialize | RemoteDiagnosticEvent_Deserialize;
+
+export type RemoteDiagnosticEvent_Deserialize = {
+	timestamp: string,
+	operation: string,
+	peer_id: string | null,
+	remote_address: string | null,
+	stage: DialStage,
+	ok: boolean,
+	elapsed_ms: number,
+	error_code: string | null,
+	summary: string,
+	attempts: AddressAttempt_Deserialize[],
+};
+
+export type RemoteDiagnosticEvent_Serialize = {
+	timestamp: string,
+	operation: string,
+	peer_id?: string | null,
+	remote_address?: string | null,
+	stage: DialStage,
+	ok: boolean,
+	elapsed_ms: number,
+	error_code?: string | null,
+	summary: string,
+	attempts: AddressAttempt_Serialize[],
+};
+
 /**  Lifecycle states of a Bridge's execution session. */
 export type SessionState = "starting" | "ready" | "busy" | "lost" | "closed";
 
@@ -371,17 +521,25 @@ export type Snapshot = Snapshot_Serialize | Snapshot_Deserialize;
 
 export type Snapshot_Deserialize = {
 	/**  No backend is listening. This is distinct from a running backend with no applications. */
-	backend: PingResponse | null,
+	backend: PingResponse_Deserialize | null,
 	apps: App_Deserialize[],
 };
 
 export type Snapshot_Serialize = {
 	/**  No backend is listening. This is distinct from a running backend with no applications. */
-	backend: PingResponse | null,
+	backend: PingResponse_Serialize | null,
 	apps: App_Serialize[],
 };
 
+/**  Topic of a backend state-change notification. */
+export type StateTopic = "all" | "apps" | "peers" | "workflows";
+
 export type TitleBarMode = "custom" | "native";
+
+export type TrayActionError = {
+	action: string,
+	message: string,
+};
 
 export type WindowInfo = {
 	title: string,
