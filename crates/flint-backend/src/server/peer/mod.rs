@@ -1131,10 +1131,10 @@ impl PeerManager {
                             inbound_to_close = Some((inbound.slot_id, "reconnect_timeout"));
                         }
                     }
-                    PeerState::Connected | PeerState::Paused => {
-                        if inbound.activity.is_idle(now, self.timings.idle_timeout) {
-                            inbound_to_close = Some((inbound.slot_id, "idle_timeout"));
-                        }
+                    PeerState::Connected | PeerState::Paused
+                        if inbound.activity.is_idle(now, self.timings.idle_timeout) =>
+                    {
+                        inbound_to_close = Some((inbound.slot_id, "idle_timeout"));
                     }
                     _ => {}
                 }
